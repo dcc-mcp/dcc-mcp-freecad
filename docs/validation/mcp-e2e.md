@@ -1,6 +1,6 @@
 # Real MCP and native-artifact CI
 
-The reconciled CI requires 56 headless native cases and 38 GUI-persistence
+Current CI requires at least 63 headless native cases and 38 GUI-persistence
 cases on each SHA-verified official FreeCAD 1.0.2 and 1.1.4 AppImage. Those lanes
 exercise the native bridge directly; current main's PartDesign coverage is retained.
 
@@ -41,10 +41,12 @@ be reported as a native pass merely because a partial image or result exists.
 Historical head `73bd3dcaa587479393676214f2b1400d1041e1ff` passed
 [CI on 2026-10-08](https://github.com/dcc-mcp/dcc-mcp-freecad/actions/runs/37721312386):
 41 headless, 38 GUI, one MCP and four FEM cases per host, with zero skips.
-The combination with current main requires **56 headless, 38 GUI, one MCP and
-four FEM cases per host** and has not yet received its own exact-revision result.
-Pure schema, artifact-sanitization and cleanup tests are contract evidence only;
-the historical run cannot qualify the newly reconciled candidate.
+At the time of that report, the reconciled candidate required **56 headless,
+38 GUI, one MCP and four FEM cases per host** and had no exact-revision result.
+The later [CI run for `f5f58ad`](https://github.com/dcc-mcp/dcc-mcp-freecad/actions/runs/46634600898)
+passed with the current 63-case headless gate. Pure schema, artifact-sanitization
+and cleanup tests are contract evidence only; the historical run does not qualify
+a different candidate revision.
 
 The negative mutation case must return a completed Core job with the intended
 failed skill envelope. An observational test wrapper records the actual native
