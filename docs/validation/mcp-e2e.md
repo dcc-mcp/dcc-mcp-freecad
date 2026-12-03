@@ -1,6 +1,6 @@
 # Real MCP and native-artifact CI
 
-Current CI requires at least 63 headless native cases and 38 GUI-persistence
+Current CI requires exactly 63 headless native cases and 38 GUI-persistence
 cases on each SHA-verified official FreeCAD 1.0.2 and 1.1.4 AppImage. Those lanes
 exercise the native bridge directly; current main's PartDesign coverage is retained.
 
