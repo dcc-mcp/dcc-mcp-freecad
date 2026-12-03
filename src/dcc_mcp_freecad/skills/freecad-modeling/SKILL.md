@@ -6,7 +6,7 @@ description: >-
   geometry. Use after freecad-session has created or inspected a durable FCStd
   document.
 license: MIT
-compatibility: "Python 3.7+; FreeCAD 1.0.x or 1.1.x (see compat_matrix.json); dcc-mcp-core 0.20.36+"
+compatibility: "Python 3.7+; FreeCAD 1.0.x or 1.1.x (see compat_matrix.json); dcc-mcp-core 0.22.2+"
 allowed-tools: "python"
 metadata:
   dcc-mcp:

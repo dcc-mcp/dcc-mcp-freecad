@@ -118,7 +118,7 @@ jobs:
       - name: Install pinned SDK and software-rendered display
         if: ${{ !cancelled() }}
         run: |
-          python -m pip install "dcc-mcp-core==0.20.41" "mcp==1.30.0" "httpx==0.28.1"
+          python -m pip install "dcc-mcp-core==0.22.2" "mcp==1.30.0" "httpx==0.28.1"
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y xvfb xauth libgl1 libxkbcommon-x11-0 libxcb-xinerama0 libxcb-cursor0
       - name: Real MCP discovery, modeling, appearance and native PNG

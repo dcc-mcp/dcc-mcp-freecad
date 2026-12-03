@@ -77,7 +77,7 @@ versions, different `sys.path`, and different site-packages:
 | Wrapper (service side) | the `dcc-mcp-freecad` CLI, server, and `doctor`, plus the process that launches `FreeCADCmd` | **3.7+** (`requires-python = ">=3.7"`) | the environment you `pip install dcc-mcp-freecad` into |
 | Host (FreeCAD side) | `src/dcc_mcp_freecad/freecad_driver.py` and every skill script | **3.10+** — the interpreter FreeCAD is built against and ships (3.11 in both release lines CI exercises) | your FreeCAD installation |
 
-- `dcc-mcp-core` 0.20.36+ in the **wrapper** environment.
+- `dcc-mcp-core` 0.22.2+ in the **wrapper** environment.
 - A FreeCAD version covered by the compatibility matrix below, with either a working
   `FreeCADCmd`/`freecadcmd` or an explicitly configured compatible executable Python
   interpreter and installed native FreeCAD library for the opt-in `python-module`

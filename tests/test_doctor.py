@@ -241,7 +241,7 @@ def test_doctor_rejects_old_core_before_launching_freecad(tmp_path, monkeypatch,
         raise AssertionError("FreeCAD must not launch before Core preflight passes")
 
     monkeypatch.setattr(doctor.FreecadBridge, "status", unexpected_status)
-    monkeypatch.setattr(doctor, "runtime_core_version", lambda: "0.19.90")
+    monkeypatch.setattr(doctor, "runtime_core_version", lambda: "0.22.1")
 
     assert cli.main(["doctor", "--json", "--dcc-path", str(executable)]) == 10
 
@@ -249,7 +249,7 @@ def test_doctor_rejects_old_core_before_launching_freecad(tmp_path, monkeypatch,
     assert report["verify"]["failure_stage"] == "core"
     assert report["checks"]["core"] == {
         "success": False,
-        "version": "0.19.90",
+        "version": "0.22.1",
         "minimum": doctor.MIN_CORE_VERSION,
     }
     assert report["next_steps"][0]["command"][-1] == "dcc-mcp-core>=%s" % doctor.MIN_CORE_VERSION

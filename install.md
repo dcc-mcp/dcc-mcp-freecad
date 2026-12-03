@@ -9,7 +9,7 @@ before changing an installation.
 - Python 3.7 or newer for the adapter service. This is the **wrapper** side
   only; FreeCAD runs its own, newer interpreter — see
   [Host Python interpreter](#host-python-interpreter).
-- `dcc-mcp-core>=0.20.36` in the same Python environment.
+- `dcc-mcp-core>=0.22.2` in the same Python environment.
 - A FreeCAD version listed in the compatibility matrix below, with a working
   `FreeCADCmd`/`freecadcmd` executable.
 - Existing directories for every entry in `DCC_MCP_FREECAD_ALLOWED_ROOTS`.
