@@ -57,7 +57,7 @@ def test_real_sdk_model_appearance_reopen_native_image_and_cleanup(tmp_path, mon
     assert executable and Path(executable).is_file(), "Real MCP tests require FreeCADCmd"
     assert version in ("1.0.2", "1.1.4"), "Use the exact supported CI host"
     assert os.environ.get("QT_QPA_PLATFORM") == "xcb", "Native PNG witness requires Xvfb/xcb"
-    assert metadata.version("dcc-mcp-core") == "0.20.41"
+    assert metadata.version("dcc-mcp-core") == "0.22.2"
     assert metadata.version("mcp") == "1.30.0"
     destination = Path(os.environ.get("FREECAD_E2E_ARTIFACT_DIR", str(tmp_path / "artifacts")))
     evidence = Evidence(destination / ("freecad-" + version))
@@ -141,7 +141,7 @@ def test_real_sdk_model_appearance_reopen_native_image_and_cleanup(tmp_path, mon
     report = {
         "status": "FAIL",
         "host_version": version,
-        "core_version": "0.20.41",
+        "core_version": "0.22.2",
         "mcp_sdk_version": "1.30.0",
         "capture_endpoint_claim": False,
     }

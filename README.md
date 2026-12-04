@@ -31,6 +31,42 @@ This block is generated from the catalog entry in
 Re-run the generator after changing the catalog.
 <!-- dcc-mcp-coverage-pointer:end -->
 
+## Use FreeCAD with AI agents
+
+The standard way to reach this adapter is the official `dccmcp` command-line
+control plane together with the `dcc-mcp` Agent Skill. Install the Skill with:
+
+```bash
+npx --yes skills@1.5.23 add dcc-mcp/dcc-mcp-agent-plugins --skill dcc-mcp
+```
+
+Install the `dccmcp` CLI from its official installer, then start FreeCAD with
+this adapter enabled:
+
+```bash
+# Linux/macOS
+curl -fsSL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.sh -o install-cli.sh
+sh ./install-cli.sh
+```
+
+```powershell
+# Windows PowerShell
+Invoke-WebRequest https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-cli/main/scripts/install-cli.ps1 -OutFile .\install-cli.ps1
+& .\install-cli.ps1
+```
+
+Verify that the running instance is registered:
+
+```text
+dccmcp list
+```
+
+The output must include a `freecad` instance. If it does not, follow the
+[adapter connection troubleshooting guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#adapter-connection-troubleshooting).
+Keep the CLI current with `dccmcp update check` and `dccmcp update`. The
+`dcc-mcp-cli` executable remains a compatibility alias for existing scripts;
+new installations use `dccmcp`.
+
 ## Capabilities
 
 - Detect FreeCADCmd and report the actual FreeCAD/Python runtime.
@@ -79,7 +115,7 @@ versions, different `sys.path`, and different site-packages:
 | Wrapper (service side) | the `dcc-mcp-freecad` CLI, server, and `doctor`, plus the process that launches `FreeCADCmd` | **3.7+** (`requires-python = ">=3.7"`) | the environment you `pip install dcc-mcp-freecad` into |
 | Host (FreeCAD side) | `src/dcc_mcp_freecad/freecad_driver.py` and every skill script | **3.10+** — the interpreter FreeCAD is built against and ships (3.11 in both release lines CI exercises) | your FreeCAD installation |
 
-- `dcc-mcp-core` 0.20.36+ in the **wrapper** environment.
+- `dcc-mcp-core` 0.22.2+ in the **wrapper** environment (still Python 3.7 compatible).
 - A FreeCAD version covered by the compatibility matrix below, with either a working
   `FreeCADCmd`/`freecadcmd` or an explicitly configured compatible executable Python
   interpreter and installed native FreeCAD library for the opt-in `python-module`
@@ -124,20 +160,28 @@ not turn into a silent modelling bug.
 
 ## Install
 
-Install the published wheel, prove the standalone FreeCAD runtime, then start
-the service:
+For agent-driven use, install the official `dccmcp` CLI and the `dcc-mcp` Skill
+as shown in [Use FreeCAD with AI agents](#use-freecad-with-ai-agents). The CLI
+resolves and installs the adapter from the release catalog, so you do not need
+to manage the wheel by hand. Start FreeCAD with this adapter enabled and confirm
+a `freecad` instance appears in `dccmcp list`.
+
+For a standalone service deployment, or an environment where the CLI is not
+available, the published wheel can be installed directly. Prove the standalone
+FreeCAD runtime, then start the service:
 
 ```text
-python -m pip install --upgrade dcc-mcp-freecad
+python -m pip install --upgrade "dcc-mcp-core>=0.22.2,<1.0.0" dcc-mcp-freecad
 dcc-mcp-freecad doctor --json
 dcc-mcp-freecad verify --json
 dcc-mcp-freecad
 ```
 
-See [install.md](install.md) for Windows, macOS, and Linux discovery, stable
-doctor exits, configuration, wheel upgrades, uninstall, and troubleshooting.
-FreeCAD remains OS/package-manager owned; the adapter does not download or
-cache external binaries.
+This direct path is a supplement for the wrapper service only: FreeCAD itself
+remains OS/package-manager owned and is not installed by either path — the
+adapter does not download or cache external binaries. See
+[install.md](install.md) for Windows, macOS, and Linux discovery, stable doctor
+exits, configuration, wheel upgrades, uninstall, and troubleshooting.
 
 ## Configuration
 
@@ -182,15 +226,18 @@ instead of evicting anything. See [docs/snapshots.md](docs/snapshots.md).
 
 ## Agent workflow
 
+`dccmcp` is the standard control path; `dcc-mcp-cli` is a compatibility alias
+for existing scripts and can be used unchanged in the commands below.
+
 ```bash
-dcc-mcp-cli list
-dcc-mcp-cli search --query "FreeCAD create boolean export STEP"
-dcc-mcp-cli load-skill freecad-session --dcc-type freecad --instance-id <instance-short>
-dcc-mcp-cli load-skill freecad-sketch --dcc-type freecad --instance-id <instance-short>
-dcc-mcp-cli load-skill freecad-modeling --dcc-type freecad --instance-id <instance-short>
-dcc-mcp-cli load-skill freecad-modify --dcc-type freecad --instance-id <instance-short>
-dcc-mcp-cli load-skill freecad-parts --dcc-type freecad --instance-id <instance-short>
-dcc-mcp-cli load-skill freecad-drawing --dcc-type freecad --instance-id <instance-short>
+dccmcp list
+dccmcp search --query "FreeCAD create boolean export STEP" --dcc-type freecad
+dccmcp load-skill freecad-session --dcc-type freecad --instance-id <instance-short>
+dccmcp load-skill freecad-sketch --dcc-type freecad --instance-id <instance-short>
+dccmcp load-skill freecad-modeling --dcc-type freecad --instance-id <instance-short>
+dccmcp load-skill freecad-modify --dcc-type freecad --instance-id <instance-short>
+dccmcp load-skill freecad-parts --dcc-type freecad --instance-id <instance-short>
+dccmcp load-skill freecad-drawing --dcc-type freecad --instance-id <instance-short>
 ```
 
 Typical sequence: `list_documents` → `create_document` → `add_primitive` →
@@ -203,8 +250,8 @@ Typical sequence: `list_documents` → `create_document` → `add_primitive` →
 local directories configured through `DCC_MCP_FREECAD_PARTS_LIBRARY`:
 
 ```bash
-dcc-mcp-cli call list_parts --category Fasteners --query M8
-dcc-mcp-cli call insert_part --document_path projects/enclosure.FCStd \
+dccmcp call list_parts --category Fasteners --query M8
+dccmcp call insert_part --document_path projects/enclosure.FCStd \
   --part_ref fasteners/iso4014-m8x40.step --object_name BoltM8x40 \
   --translation '[10, 20, 0]'
 ```
