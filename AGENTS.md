@@ -26,7 +26,7 @@ for lint plus packaging.
 
 - **Python:** `>=3.7`. The CI matrix covers 3.7–3.12, so keep syntax and
   dependencies importable on 3.7 unless a job explicitly excludes it.
-- **Core pin:** `dcc-mcp-core>=0.20.36,<1.0.0`. Do not widen or lower this
+- **Core pin:** `dcc-mcp-core>=0.22.2,<1.0.0`. Do not widen or lower this
   without running `tests/test_doctor.py`.
 
 ### Real-host lanes (gated, not run by default)

@@ -6,7 +6,7 @@ description: >-
   has produced a solve; use freecad-analysis itself when all you need are the
   raw stress and displacement numbers.
 license: MIT
-compatibility: "Python 3.7+; FreeCAD 1.0.x or 1.1.x (see compat_matrix.json); dcc-mcp-core 0.20.36+; orchestration only, no additional host binaries beyond those freecad-analysis needs"
+compatibility: "Python 3.7+; FreeCAD 1.0.x or 1.1.x (see compat_matrix.json); dcc-mcp-core 0.22.2+; orchestration only, no additional host binaries beyond those freecad-analysis needs"
 allowed-tools: "python"
 metadata:
   dcc-mcp:
