@@ -11,7 +11,7 @@ metadata:
   dcc-mcp:
     dcc: freecad
     layer: domain
-    version: "0.11.1"  # x-release-please-version
+    version: "0.12.0"  # x-release-please-version
     tags: [freecad, cad, techdraw, drawing, pdf, svg, pipeline]
     depends: [freecad-session]
     search-hint: >-
