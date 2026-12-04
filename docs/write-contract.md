@@ -55,6 +55,8 @@ For **every** tool that changes a document or writes a file:
 | `add_sketch_geometry` | the geometry count grew by exactly the number of elements the batch expands to; every stored element's kind is the one requested; every element's key points equal the coordinates that were asked for |
 | `add_sketch_constraint` | the constraint count grew by exactly the number of constraints in the batch; every stored `Type` is the one requested; a dimensional constraint's driving value equals the requested value (`angle` after the degrees-to-radians conversion) |
 | `get_sketch_info` | read-only: reports geometry, constraints, remaining degrees of freedom and the feature-readiness verdict |
+| `create_drawing_page` | page exists with the right `TypeId` and is wired to its template; the page lists exactly the views that were added; every view has the requested `TypeId`, sources, projection direction, scale and page position; and each view has actually projected something |
+| `export_drawing` | artefact exists and is non-empty; **and** parses back into the page it came from (a PDF declares exactly one page; an SVG parses with an `svg` root element) |
 
 Two of these deserve a note.
 
@@ -178,6 +180,12 @@ code.
 host round-trip and catch exactly this type. An `except` written against it does
 not fire on a refusal that came back from the host; catch `BridgeError` for that,
 or treat the spec as unvalidated.
+
+**Parsing the artefact, not just stat-ing it.** A drawing export is the one
+family of tools here whose output is a file no later call reads back into the
+model, so `artifact.non_empty` alone would let a blank render through. The PDF
+page count and the SVG root element are cheap to parse and are the difference
+between "a file was written" and "the page was drawn".
 
 ## Comparing floats
 

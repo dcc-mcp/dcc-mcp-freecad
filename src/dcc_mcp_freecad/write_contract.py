@@ -84,6 +84,8 @@ MUTATING_TOOLS = (
     # caller's document, but it produces artefacts a caller is told to read, so
     # it owes the same proof that they exist and agree with the request.
     "analysis.run_fem",
+    "drawing.create_page",
+    "drawing.export",
 )
 
 # Tools that observe state and change nothing. Kept here so the classification
