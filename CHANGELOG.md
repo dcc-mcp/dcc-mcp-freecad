@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.12.0](https://github.com/dcc-mcp/dcc-mcp-freecad/compare/v0.11.1...v0.12.0) (2026-12-04)
+
+
+### Features
+
+* add TechDraw 2D drawing pages and PDF/SVG export ([#84](https://github.com/dcc-mcp/dcc-mcp-freecad/issues/84)) ([18744d2](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/18744d2f522dce2f10ad71b0ca2d6f1e78187bc3))
+
+
+### Documentation
+
+* refresh FreeCAD CI evidence ([4e206f5](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/4e206f5cf058073206c9b0e5ecb054d24f09f7ce))
+* refresh the generated DCC-MCP host matrix pointer ([c48fe5c](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/c48fe5c1544c6d47595c644d25e7960fc4dacfc4))
+* refresh the generated DCC-MCP host matrix pointer ([#81](https://github.com/dcc-mcp/dcc-mcp-freecad/issues/81)) ([eaac084](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/eaac08448ff54b8dcbd2c9e59f48ce09cded217d))
+* standardize CLI install path and raise core floor to 0.22.2 ([0929d3e](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/0929d3e033196496aebdc74cc68601502e74581e))
+* standardize CLI install path and raise core floor to 0.22.2 ([4d03519](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/4d03519131d552f889f0d519b1990dc432ab71ef))
+* state exact FreeCAD test counts ([dcded13](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/dcded1367945979a76ad8262bad5e3f9a9da6076))
+
 ## [0.11.1](https://github.com/dcc-mcp/dcc-mcp-freecad/compare/v0.11.0...v0.11.1) (2026-10-25)
 
 
