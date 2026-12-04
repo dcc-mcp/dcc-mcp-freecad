@@ -56,6 +56,7 @@ SKILL_NAMES = (
     "freecad-sketch",
     "freecad-feature",
     "freecad-analysis",
+    "freecad-drawing",
 )
 
 # The entry points an agent is already holding when it asks what this adapter
@@ -261,6 +262,7 @@ def build_capabilities(
     export_extensions: Sequence[str] = (),
     parts: Optional[Mapping[str, Any]] = None,
     render: Optional[Mapping[str, Any]] = None,
+    drawing: Optional[Mapping[str, Any]] = None,
     skills_dir: Optional[Any] = None,
     max_script_timeout_secs: Optional[float] = None,
 ) -> Dict[str, Any]:
@@ -273,6 +275,11 @@ def build_capabilities(
     the bridge keeps ownership of the runtime half of the report. ``render``
     carries the same kind of block for view rendering, which depends on whether
     this host can drive OpenGL at all and so is only knowable at call time.
+
+    ``drawing`` describes the host's TechDraw capability. It is passed in like
+    ``render`` because whether a host can render a page is only knowable at call
+    time. When no bridge supplies it, a conservative ``host_limited`` block keeps
+    the declaration present instead of silently dropping the tool's status.
 
     ``max_script_timeout_secs`` is the one bound that lives on the running
     bridge rather than in a schema, so it is passed in the same way; the default
@@ -337,6 +344,17 @@ def build_capabilities(
         payload[key] = value
     for key, value in (render or {}).items():
         payload[key] = value
+    # Drawing is a runtime capability: a host without TechDraw cannot make a
+    # page even though the tool is in the catalog. Default to host_limited so
+    # every caller of build_capabilities reports the status explicitly.
+    if drawing is None:
+        probe = (host_status or {}).get("drawing")
+        probe = probe if isinstance(probe, dict) else {}
+        drawing = {
+            "status": probe.get("status", "host_limited"),
+            "reason": probe.get("reason"),
+        }
+    payload["drawing"] = dict(drawing)
     return payload
 
 

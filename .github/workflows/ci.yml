@@ -107,14 +107,14 @@ jobs:
           python -m pytest -m "freecad and not freecad_gui and not freecad_mcp" -v --junitxml=freecad-real-${{ matrix.freecad_version }}.xml
       - name: Assert the real test executed
         if: always()
-        run: python3 .github/scripts/verify-freecad-run.py freecad-real-${{ matrix.freecad_version }}.xml 63
+        run: python3 .github/scripts/verify-freecad-run.py freecad-real-${{ matrix.freecad_version }}.xml 66
       - name: Real native GUI presentation persistence
         # xvfb gives the Qt offscreen platform the X display it expects, so the
         # 3D view can create a context from Mesa's software rasteriser.
         run: xvfb-run -a python -m pytest -m freecad_gui -v --junitxml=freecad-gui-${{ matrix.freecad_version }}.xml
       - name: Assert GUI cases executed without skips
         if: always()
-        run: python3 .github/scripts/verify-freecad-run.py freecad-gui-${{ matrix.freecad_version }}.xml 38
+        run: python3 .github/scripts/verify-freecad-run.py freecad-gui-${{ matrix.freecad_version }}.xml 41
       - name: Install pinned SDK and software-rendered display
         if: ${{ !cancelled() }}
         run: |

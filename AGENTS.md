@@ -41,8 +41,8 @@ python -m pytest -m freecad_gui -v --junitxml=freecad-gui.xml
 Both lanes install a real FreeCAD first via `bash .github/scripts/install-freecad.sh`,
 then assert the run actually measured something with
 `python3 .github/scripts/verify-freecad-run.py <junitxml> <expected-count>`.
-The expected counts are asserted in `.github/workflows/ci.yml` (63 for the
-headless lane, 38 for the GUI lane): a run that collects fewer tests than the
+The expected counts are asserted in `.github/workflows/ci.yml` (66 for the
+headless lane, 41 for the GUI lane): a run that collects fewer tests than the
 count fails instead of reporting a green skip. Never lower those numbers to make
 a lane pass, and when a lane gains tests, raise the count in the same change --
 `ci.yml` is the source of truth, so a count here that disagrees with it is
@@ -58,8 +58,9 @@ on Linux needs the same packages.
 
 | Path | Role |
 |---|---|
-| `src/dcc_mcp_freecad/` | Adapter package — `server.py`, `cli.py`, `doctor.py`, `bridge.py`, `freecad_driver.py`, `module_runner.py`, `skill_tools.py`, `write_contract.py`, `__version__.py` |
+| `src/dcc_mcp_freecad/` | Adapter package — `server.py`, `cli.py`, `doctor.py`, `bridge.py`, `freecad_driver.py`, `module_runner.py`, `skill_tools.py`, `write_contract.py`, `drawing.py`, `presentation.py`, `__version__.py` |
 | `src/dcc_mcp_freecad/skills/` | Shipped skills; shipped as wheel artifacts |
+| `src/dcc_mcp_freecad/templates/` | Built-in TechDraw page templates; shipped as wheel artifacts |
 | `src/dcc_mcp_freecad/compat_matrix.json` | Host compatibility matrix (`1.0.x` / `1.1.x`) |
 | `tests/` | pytest suite; host-free by default, FreeCAD lanes behind markers |
 | `docs/` | Human-readable guides |

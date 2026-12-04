@@ -50,6 +50,8 @@ Re-run the generator after changing the catalog.
   that refuses a radius or distance the adjacent faces cannot absorb.
 - Build linear and polar patterns (up to 1000 instances) and mirror a solid
   across a base plane.
+- Create bounded TechDraw 2D drawing pages (isometric, front, top, right) and
+  export them to PDF or SVG.
 - Return object links, placements, shape/mesh topology counts, volume, area,
   bounding boxes, file size, and SHA-256 provenance.
 
@@ -188,6 +190,7 @@ dcc-mcp-cli load-skill freecad-sketch --dcc-type freecad --instance-id <instance
 dcc-mcp-cli load-skill freecad-modeling --dcc-type freecad --instance-id <instance-short>
 dcc-mcp-cli load-skill freecad-modify --dcc-type freecad --instance-id <instance-short>
 dcc-mcp-cli load-skill freecad-parts --dcc-type freecad --instance-id <instance-short>
+dcc-mcp-cli load-skill freecad-drawing --dcc-type freecad --instance-id <instance-short>
 ```
 
 Typical sequence: `list_documents` → `create_document` → `add_primitive` →
@@ -230,6 +233,10 @@ stays a live `Part::Mirroring` linked to it, and one that drops the source bakes
 the geometry and removes it. Every 3MF export is asserted to declare the
 millimetre unit, because a consumer scales the model by that declaration.
 
+To document the geometry as a 2D drawing, continue with
+`create_drawing_page` → `export_drawing`. See
+[2D drawing pages](docs/drawing.md).
+
 ## Safety contract
 
 - Requested documents and geometry stay under configured allowed roots.
@@ -261,6 +268,9 @@ millimetre unit, because a consumer scales the model by that declaration.
 - Failed mutations leave the original document byte-for-byte unchanged.
 - Object names, dimensional fields, placements, formats, tessellation, result
   size, process output, and deadlines are bounded.
+- Drawing pages are bounded too: at most 100 sources and 8 views per page, and a
+  page name short enough that its template and view objects stay inside FreeCAD's
+  own name limit.
 - Cancellation and timeouts terminate the owned FreeCADCmd process.
 - Cascade removal is explicit and reports every removed dependent.
 - Parts-library references are resolved and containment-checked against the

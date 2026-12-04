@@ -53,6 +53,10 @@ _DOCUMENT_SUFFIX = ".fcstd"
 _RENDER_SUFFIX = ".png"
 _IMPORT_SUFFIXES = {".brep", ".brp", ".iges", ".igs", ".obj", ".step", ".stl", ".stp"}
 _EXPORT_SUFFIXES = _IMPORT_SUFFIXES | {".3mf"}
+_DRAWING_SUFFIXES = {".pdf", ".svg"}
+# A page owns a template object and one view per direction, both named
+# after it, so the caller-supplied name has to leave room for suffixes.
+_MAX_PAGE_NAME = 48
 _OBJECT_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 # Document discovery bounds. A listing is a filesystem walk, so the only thing
@@ -1549,8 +1553,31 @@ class FreecadBridge:
                 "fem": self.fem_capabilities(),
             },
             render={"render_view": self._render_capability(self.status())},
+            drawing=self._drawing_capability(self.status()),
             max_script_timeout_secs=self.max_script_timeout_secs,
         )
+
+    def _drawing_capability(self, status):
+        """Report what the host can do for 2D drawing, or ``host_limited``."""
+        from .drawing import BUILTIN_TEMPLATES, EXPORT_SUFFIXES, HOST_LIMITED, VIEWS
+
+        probe = status.get("drawing") if isinstance(status, dict) else None
+        if not isinstance(probe, dict):
+            probe = {}
+        status_value = probe.get("status", HOST_LIMITED)
+        reason = probe.get("reason")
+        if not reason:
+            if not status.get("ready"):
+                reason = "FreeCAD was not found; set DCC_MCP_FREECAD_EXECUTABLE"
+            elif status_value == HOST_LIMITED:
+                reason = "This FreeCAD host did not report 2D drawing support"
+        return {
+            "status": status_value,
+            "reason": reason,
+            "views": sorted(VIEWS),
+            "templates": sorted(BUILTIN_TEMPLATES),
+            "extensions": sorted(EXPORT_SUFFIXES),
+        }
 
     @staticmethod
     def _render_capability(status: Mapping[str, Any]) -> dict[str, Any]:
@@ -3116,6 +3143,112 @@ class FreecadBridge:
             },
             timeout_secs,
         )
+
+    def create_drawing_page(
+        self,
+        document_path: str,
+        object_names: Sequence[str],
+        template: Optional[str] = None,
+        views: Optional[Sequence[str]] = None,
+        scale: Optional[float] = None,
+        page_name: Optional[str] = None,
+        timeout_secs: float = 300,
+    ) -> dict[str, Any]:
+        """Add a bounded TechDraw page with one view per requested direction.
+
+        The page is a document mutation, so it runs on a staging copy and
+        replaces the original only once the host reports success. An existing
+        page name is refused instead of being replaced: a drawing is something a
+        caller exports, and silently re-creating it would invalidate every
+        export already taken from it.
+        """
+        if not object_names or len(object_names) > 100:
+            raise BridgeError("object_names must contain between 1 and 100 names")
+        names = [self._object_name(name) for name in object_names]
+        # An explicit template is an input file exactly like import geometry:
+        # it must be an existing .svg under the allowed roots. Built-in names
+        # resolve to files the adapter itself ships and need no outside path.
+        if isinstance(template, str) and template.strip().lower().endswith(".svg"):
+            template = str(self._input_path(template, {".svg"}))
+        if page_name is not None:
+            if not page_name or len(page_name) > _MAX_PAGE_NAME:
+                raise BridgeError("page_name must be between 1 and %d characters" % _MAX_PAGE_NAME)
+            page_name = self._object_name(page_name)
+        request = {
+            "object_names": names,
+            "template": template,
+            "views": list(views) if views is not None else None,
+            "scale": scale,
+            "page_name": page_name,
+        }
+        return self._mutate_document("drawing.create_page", document_path, request, timeout_secs)
+
+    def export_drawing(
+        self,
+        document_path: str,
+        page_name: str,
+        output_path: str,
+        overwrite: bool = False,
+        timeout_secs: float = 600,
+    ) -> dict[str, Any]:
+        """Render one TechDraw page to PDF or SVG and publish the artefact.
+
+        Shares ``export_geometry``'s output rules: same allowed-roots check,
+        same overwrite semantics, and the artefact is staged next to its
+        destination so a failed render never leaves a partial file behind.
+        """
+        document = self._document_path(document_path)
+        page = self._object_name(page_name)
+        output = self._output_path(output_path, _DRAWING_SUFFIXES)
+        replaced_existing = output.exists()
+        if replaced_existing and not overwrite:
+            raise BridgeError(_OUTPUT_EXISTS_MESSAGE)
+        descriptor, temp_name = tempfile.mkstemp(
+            prefix=".%s." % output.stem, suffix=output.suffix, dir=str(output.parent)
+        )
+        os.close(descriptor)
+        staged = Path(temp_name)
+        staged.unlink()
+        try:
+            try:
+                with self._rejecting_nonzero_exit():
+                    result = self._invoke(
+                        "drawing.export",
+                        {
+                            "document_path": str(document),
+                            "page_name": page,
+                            "output_path": str(staged),
+                        },
+                        timeout_secs,
+                    )
+            except BaseException as exc:
+                raise _unstage_failure(exc, staged, output) from None
+            if not staged.is_file() or staged.stat().st_size <= 0:
+                raise BridgeError("FreeCAD did not create a durable drawing export")
+            if overwrite:
+                os.replace(str(staged), str(output))
+            else:
+                # A destination created during the native export must never be
+                # clobbered: publish exclusively, the same way save_copy and
+                # render_view do. The earlier existence check is only a fast
+                # refusal; it cannot catch a concurrent create after the call.
+                _publish_exclusive(staged, output)
+            result = _replace_staged_path(result, staged, output)
+            result.update(
+                {
+                    "document_path": str(document),
+                    "page_name": page,
+                    "output_path": str(output),
+                    "bytes": output.stat().st_size,
+                    "sha256": _sha256_file(output),
+                    "overwritten": replaced_existing,
+                }
+            )
+            return result
+        finally:
+            if staged.exists():
+                staged.unlink()
+            _remove_staged_backups(staged)
 
 
 def get_bridge() -> FreecadBridge:
