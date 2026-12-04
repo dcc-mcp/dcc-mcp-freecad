@@ -167,7 +167,7 @@ def _pdf(page_count, compress=False):
             )
         )
         body += b"\n" + compressed + b"\nendstream"
-    return b"%%PDF-1.4\n" + body + b"\ntrailer\n%%%%EOF\n"
+    return b"%PDF-1.4\n" + body + b"\ntrailer\n%%EOF\n"
 
 
 def test_pdf_page_count_reads_a_plain_page_tree(tmp_path):
@@ -187,6 +187,28 @@ def test_pdf_page_count_reads_a_compressed_page_tree(tmp_path):
     path.write_bytes(_pdf(1, compress=True))
 
     assert drawing.pdf_page_count(str(path)) == 1
+
+
+def test_pdf_is_well_formed_accepts_a_complete_document(tmp_path):
+    path = tmp_path / "drawing.pdf"
+    path.write_bytes(_pdf(1))
+
+    assert drawing.pdf_is_well_formed(str(path)) is True
+
+
+def test_pdf_is_well_formed_accepts_a_compressed_page_tree(tmp_path):
+    path = tmp_path / "compressed.pdf"
+    path.write_bytes(_pdf(1, compress=True))
+
+    assert drawing.pdf_is_well_formed(str(path)) is True
+
+
+def test_pdf_is_well_formed_refuses_a_truncated_document(tmp_path):
+    """A readable page tree in a fragment is not a PDF a reader can open."""
+    path = tmp_path / "drawing.pdf"
+    path.write_bytes(_pdf(1)[: -len(b"\ntrailer\n%%EOF\n")])
+
+    assert drawing.pdf_is_well_formed(str(path)) is False
 
 
 def test_pdf_page_count_returns_none_for_a_file_that_is_not_a_pdf(tmp_path):
@@ -255,6 +277,14 @@ def test_resolve_template_refuses_a_missing_file(tmp_path):
 def test_resolve_template_refuses_an_unknown_name(tmp_path):
     with pytest.raises(ValueError, match="Unknown drawing template"):
         drawing.resolve_template("A2_Landscape", str(tmp_path))
+
+
+def test_page_size_ignores_stroke_width_before_the_real_width(tmp_path):
+    """`stroke-width` is not `width`; a hyphen is a regex word boundary."""
+    template = tmp_path / "custom.svg"
+    template.write_text('<svg stroke-width="0.25" width="297mm" height="210mm"/>', encoding="utf-8")
+
+    assert drawing.page_size(str(template)) == (297.0, 210.0)
 
 
 def test_page_size_refuses_a_template_with_no_usable_size(tmp_path):
@@ -790,6 +820,20 @@ def test_export_page_refuses_an_empty_artifact(host, tmp_path):
         )
 
     assert _mismatch(excinfo).check == "artifact.non_empty"
+
+
+def test_export_page_refuses_a_truncated_pdf(host, tmp_path):
+    """A readable page tree with no trailer is not an openable PDF."""
+    doc, path = _page(host, tmp_path)
+    output = tmp_path / "drawing.pdf"
+    host.techdraw_gui.payload[".pdf"] = _pdf(1)[: -len(b"\ntrailer\n%%EOF\n")]
+
+    with pytest.raises(write_contract.WriteVerificationError) as excinfo:
+        freecad_driver.drawing_export(
+            {"document_path": path, "page_name": "Page1", "output_path": str(output)}
+        )
+
+    assert _mismatch(excinfo).check == "artifact.pdf_structure"
 
 
 def test_export_page_refuses_a_pdf_with_the_wrong_page_count(host, tmp_path):

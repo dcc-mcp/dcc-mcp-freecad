@@ -80,8 +80,14 @@ _SVG_OPEN = re.compile(r"<svg\b[^>]*>", re.IGNORECASE)
 
 
 def _attribute_pattern(name):
-    """Match one quoted attribute inside a tag."""
-    return re.compile(r"\b%s\s*=\s*[\"']([^\"']*)[\"']" % re.escape(name))
+    """Match one quoted attribute inside a tag.
+
+    The boundary must be whitespace, not ``\b``: ``\bwidth`` also matches the
+    ``width`` in ``stroke-width`` because a hyphen is a word boundary. A
+    template whose stroke-width precedes its real width would otherwise be
+    measured against the stroke width and fitted to the wrong page size.
+    """
+    return re.compile(r"(?:^|\s)%s\s*=\s*[\"']([^\"']*)[\"']" % re.escape(name))
 
 
 def _first_attribute(tag, name):
@@ -385,6 +391,32 @@ def _flate_chunks(data):
         chunk = _inflate(data[match.end() : end])
         if chunk:
             yield chunk
+
+
+_PDF_HEADER = b"%PDF-"
+_PDF_TRAILER = b"%%EOF"
+
+
+def pdf_is_well_formed(path):
+    """Whether a file is a structurally complete PDF, not just a byte blob.
+
+    A page count can be recovered from a fragment that still opens as nothing,
+    so the read-back also checks the header and the end-of-file marker the PDF
+    spec requires. This is what separates a truncated render from a page a
+    caller can actually hand to a printer.
+    """
+    try:
+        with open(path, "rb") as stream:
+            data = stream.read()
+    except OSError:
+        return False
+    if not data.startswith(_PDF_HEADER) or _PDF_TRAILER not in data[-_WINDOW:]:
+        return False
+    # The page tree may live inside a compressed object stream, so look for
+    # the page structure in the raw bytes and in every flate stream too.
+    if b"/Type" in data and b"/Page" in data:
+        return True
+    return any(b"/Type" in chunk and b"/Page" in chunk for chunk in _flate_chunks(data))
 
 
 def pdf_page_count(path):
@@ -712,6 +744,13 @@ def export_page(doc, params, read_back, app=None):
         "FreeCAD reported a successful export but wrote no drawing.",
     )
     if suffix == ".pdf":
+        read_back.check(
+            pdf_is_well_formed(output_path),
+            "artifact.pdf_structure",
+            "a PDF with a header, page tree and trailer",
+            "not a well-formed PDF",
+            "The exported file is not a structurally complete PDF a reader can open.",
+        )
         pages = pdf_page_count(output_path)
         read_back.check(
             pages == 1,

@@ -1564,14 +1564,16 @@ class FreecadBridge:
         probe = status.get("drawing") if isinstance(status, dict) else None
         if not isinstance(probe, dict):
             probe = {}
+        status_value = probe.get("status", HOST_LIMITED)
+        reason = probe.get("reason")
+        if not reason:
+            if not status.get("ready"):
+                reason = "FreeCAD was not found; set DCC_MCP_FREECAD_EXECUTABLE"
+            elif status_value == HOST_LIMITED:
+                reason = "This FreeCAD host did not report 2D drawing support"
         return {
-            "status": probe.get("status", HOST_LIMITED),
-            "reason": probe.get("reason")
-            or (
-                "FreeCAD was not found; set DCC_MCP_FREECAD_EXECUTABLE"
-                if not status.get("ready")
-                else None
-            ),
+            "status": status_value,
+            "reason": reason,
             "views": sorted(VIEWS),
             "templates": sorted(BUILTIN_TEMPLATES),
             "extensions": sorted(EXPORT_SUFFIXES),
@@ -3223,7 +3225,14 @@ class FreecadBridge:
                 raise _unstage_failure(exc, staged, output) from None
             if not staged.is_file() or staged.stat().st_size <= 0:
                 raise BridgeError("FreeCAD did not create a durable drawing export")
-            os.replace(str(staged), str(output))
+            if overwrite:
+                os.replace(str(staged), str(output))
+            else:
+                # A destination created during the native export must never be
+                # clobbered: publish exclusively, the same way save_copy and
+                # render_view do. The earlier existence check is only a fast
+                # refusal; it cannot catch a concurrent create after the call.
+                _publish_exclusive(staged, output)
             result = _replace_staged_path(result, staged, output)
             result.update(
                 {

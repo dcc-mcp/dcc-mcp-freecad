@@ -8,13 +8,13 @@ the real-hardware run that qualifies both, on the two pinned release lines.
 
 Both legs install the pinned official FreeCAD AppImage (SHA-256 verified) and
 run the suite against it. The console lane runs
-`pytest -m "freecad and not freecad_gui"`; the offscreen GUI lane runs
-`pytest -m freecad_gui` with `QT_QPA_PLATFORM=offscreen`.
+`pytest -m "freecad and not freecad_gui and not freecad_mcp"`; the offscreen GUI
+lane runs `pytest -m freecad_gui` with `QT_QPA_PLATFORM=offscreen`.
 
 | Host | Console lane | GUI lane |
 | --- | --- | --- |
-| FreeCAD 1.0.2 | 6 passed, 0 skipped | 30 passed, 0 skipped |
-| FreeCAD 1.1.4 | 6 passed, 0 skipped | 30 passed, 0 skipped |
+| FreeCAD 1.0.2 | 66 passed, 0 skipped | 41 passed, 0 skipped |
+| FreeCAD 1.1.4 | 66 passed, 0 skipped | 41 passed, 0 skipped |
 
 Each drawing case builds its own synthetic document: an 84 x 50 x 24 mm box with
 a cylinder cut through it, documented as a three-view page (isometric, front,

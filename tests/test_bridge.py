@@ -535,6 +535,23 @@ def test_capabilities_report_2d_drawing_as_host_limited_without_a_host_probe(tmp
     assert capabilities["drawing"]["extensions"] == [".pdf", ".svg"]
 
 
+def test_capabilities_a_silent_host_limited_probe_still_has_a_reason(tmp_path: Path):
+    bridge = FakeFreecad(tmp_path)
+    original = bridge._invoke
+
+    def native(method, params, _timeout):
+        result = original(method, params, _timeout)
+        if method == "system.status":
+            result["drawing"] = {"status": "host_limited", "reason": None}
+        return result
+
+    bridge._invoke = native
+    drawing = bridge.capabilities()["drawing"]
+
+    assert drawing["status"] == "host_limited"
+    assert drawing["reason"]
+
+
 def test_capabilities_pass_a_ready_drawing_probe_through(tmp_path: Path):
     bridge = FakeFreecad(tmp_path)
     original = bridge._invoke
@@ -624,6 +641,36 @@ def test_export_drawing_shares_the_geometry_output_contract(tmp_path: Path):
 
     again = bridge.export_drawing(str(document), "Page1", str(output), overwrite=True)
     assert again["overwritten"] is True
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_export_drawing_respects_a_destination_created_during_the_call(
+    tmp_path: Path, monkeypatch, overwrite
+):
+    """The pre-call existence check cannot catch a concurrent create.
+
+    With overwrite=False the artefact must be published exclusively, exactly
+    like save_copy and render_view, so a file that appears while FreeCAD renders
+    is never silently replaced.
+    """
+    document = tmp_path / "model.FCStd"
+    document.write_bytes(b"known-good")
+    output = tmp_path / "drawing.pdf"
+    bridge = FakeFreecad(tmp_path)
+
+    def native(method, params, timeout):
+        Path(params["output_path"]).write_bytes(b"%PDF-1.4 fresh drawing")
+        output.write_bytes(b"created during the render")
+        return {"format": "pdf", "pages": 1}
+
+    monkeypatch.setattr(bridge, "_invoke", native)
+    if overwrite:
+        bridge.export_drawing(str(document), "Page1", str(output), overwrite=True)
+        assert output.read_bytes() == b"%PDF-1.4 fresh drawing"
+    else:
+        with pytest.raises(BridgeError, match="already exists"):
+            bridge.export_drawing(str(document), "Page1", str(output))
+        assert output.read_bytes() == b"created during the render"
 
 
 def test_export_drawing_stays_inside_the_allowed_roots(tmp_path: Path):
