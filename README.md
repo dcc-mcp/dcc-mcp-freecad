@@ -88,6 +88,8 @@ new installations use `dccmcp`.
   across a base plane.
 - Create bounded TechDraw 2D drawing pages (isometric, front, top, right) and
   export them to PDF or SVG.
+- Inspect Path/CAM jobs read-only (`list_path_jobs`, `get_path_stats`): list
+  operations and tools, summarise toolpaths, and prove the document is unchanged.
 - Return object links, placements, shape/mesh topology counts, volume, area,
   bounding boxes, file size, and SHA-256 provenance.
 

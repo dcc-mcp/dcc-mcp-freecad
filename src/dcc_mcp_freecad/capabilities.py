@@ -57,6 +57,7 @@ SKILL_NAMES = (
     "freecad-feature",
     "freecad-analysis",
     "freecad-drawing",
+    "freecad-path",
 )
 
 # The entry points an agent is already holding when it asks what this adapter
@@ -263,6 +264,7 @@ def build_capabilities(
     parts: Optional[Mapping[str, Any]] = None,
     render: Optional[Mapping[str, Any]] = None,
     drawing: Optional[Mapping[str, Any]] = None,
+    path: Optional[Mapping[str, Any]] = None,
     skills_dir: Optional[Any] = None,
     max_script_timeout_secs: Optional[float] = None,
 ) -> Dict[str, Any]:
@@ -355,6 +357,18 @@ def build_capabilities(
             "reason": probe.get("reason"),
         }
     payload["drawing"] = dict(drawing)
+    # Path/CAM inspection is a runtime capability: a host without the Path
+    # workbench cannot own a real Path job even though the tool is in the
+    # catalog. Default to host_limited so every caller of build_capabilities
+    # reports the status explicitly, instead of silently dropping it.
+    if path is None:
+        probe = (host_status or {}).get("path")
+        probe = probe if isinstance(probe, dict) else {}
+        path = {
+            "status": probe.get("status", "host_limited"),
+            "reason": probe.get("reason"),
+        }
+    payload["path"] = dict(path)
     return payload
 
 

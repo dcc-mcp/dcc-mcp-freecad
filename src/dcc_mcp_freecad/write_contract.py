@@ -96,6 +96,10 @@ READ_ONLY_TOOLS = (
     "analysis.list_faces",
     "document.inspect",
     "document.validate",
+    # Path inspection opens the document and reads its objects without
+    # recomputing or saving; the bridge proves the source hash is unchanged.
+    "path.list_jobs",
+    "path.stats",
     "sketch.info",
     # Opens the document, changes view-provider state in memory only, and never
     # saves it, so the caller's document is byte-for-byte untouched. It does
