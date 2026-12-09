@@ -22,6 +22,7 @@ with an unbounded toolpath.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List, Mapping, Optional
 
 AVAILABLE = "available"
@@ -35,6 +36,14 @@ MAX_COMMANDS = 500
 MAX_COMMAND_PARAMETERS = 8
 MAX_LABEL_LENGTH = 256
 MAX_POST_ARGS_LENGTH = 512
+MAX_CHAIN = 16
+
+# The bridge refuses a result file above 16 MiB. Bound the serialized jobs
+# themselves well below that so the envelope, transport fields and JSON
+# escaping cannot push a listing over the limit. A single job is at most a few
+# hundred KiB (bounded operations, each with a bounded command sample), so it
+# always fits even when it is the only emitted entry.
+MAX_PAYLOAD_BYTES = 12 * 1024 * 1024
 
 # A Path command is a G-code word plus its parameters. Only the codes that move
 # the cutter are counted as rapid/cutting motion; comments and modal lines are
@@ -113,21 +122,17 @@ def _group_names(obj: Any, attribute: str) -> List[str]:
 def _operation_chain(operation: Any, job_class: Any) -> List[Any]:
     """Follow a Path operation's ``Base`` chain down to its base operation.
 
-    Dress-ups wrap the operation they modify: a dress-up has no
-    ``ToolController`` and its ``Base`` is the operation it changes. The chain
-    stops at the first object that *carries* a ``ToolController`` -- that is
-    the base operation, and it owns the executable ``Path``. Stopping on the
-    base's attributes instead would walk past the base operation and land on
-    the geometry it cuts (a Clone with no toolpath at all). A ``Base`` may be
-    a ``(object, [sub-elements])`` tuple, and a cycle is impossible in a saved
+    Dress-ups wrap the operation they modify: a dress-up's ``Base`` is the
+    operation it changes. The chain follows those links until the object no
+    longer carries a ``Path`` (the geometry a base operation cuts), so it ends
+    at the base operation that owns the tool controller. A ``Base`` may be a
+    ``(object, [sub-elements])`` tuple, and a cycle is impossible in a saved
     document but the visited guard keeps a malformed file from looping.
     """
     chain = [operation]
     visited = {id(operation)}
     current = operation
-    for _ in range(MAX_OPERATIONS):
-        if hasattr(current, "ToolController"):
-            break
+    for _ in range(MAX_CHAIN):
         base = getattr(current, "Base", None)
         if isinstance(base, (list, tuple)):
             base = base[0] if base else None
@@ -141,10 +146,25 @@ def _operation_chain(operation: Any, job_class: Any) -> List[Any]:
     return chain
 
 
+def _tool_number(chain: List[Any]) -> Optional[Any]:
+    """Find the tool number along an operation's base chain.
+
+    A dress-up inherits its tool from the operation it wraps, so the lookup
+    walks the chain instead of assuming the operation itself owns a
+    ``ToolController``. The first controller found is the one that cuts.
+    """
+    for item in chain:
+        controller = getattr(item, "ToolController", None)
+        if controller is not None:
+            return getattr(controller, "ToolNumber", None)
+    return None
+
+
 def _command_statistics(path: Any) -> Dict[str, Any]:
     """Summarise a Path's toolpath without copying the whole command list."""
     result: Dict[str, Any] = {
         "total": 0,
+        "total_commands": 0,
         "rapid": 0,
         "cutting": 0,
         "other": 0,
@@ -206,20 +226,39 @@ def _command_statistics(path: Any) -> Dict[str, Any]:
     return result
 
 
+def _operation_path(operation: Any, chain: List[Any]) -> Any:
+    """Return the Path whose commands the job will actually execute.
+
+    A dress-up such as Dogbone stores its *modified* toolpath on its own
+    ``Path``; summarising the base operation's Path would miss the dress-up's
+    extra moves and report a toolpath that is never cut. Start with the
+    operation in the job's sequence, and walk the base chain only as a fallback
+    for a dress-up that does not carry a Path of its own.
+    """
+    path = getattr(operation, "Path", None)
+    if path is not None:
+        return path
+    for item in chain[1:]:
+        path = getattr(item, "Path", None)
+        if path is not None:
+            return path
+    return None
+
+
 def _operation_payload(operation: Any, job_class: Any) -> Dict[str, Any]:
     chain = _operation_chain(operation, job_class)
-    base = chain[-1]
     payload: Dict[str, Any] = {
         "name": _text(getattr(operation, "Name", None)),
         "label": _text(getattr(operation, "Label", None)),
         "type_id": _text(getattr(operation, "TypeId", None)),
         "state": [_text(state) for state in (getattr(operation, "State", None) or ())],
         "chain": [_class_name(getattr(item, "Proxy", None)) for item in chain],
-        "path": _command_statistics(getattr(base, "Path", None)),
+        "path": _command_statistics(_operation_path(operation, chain)),
     }
-    tool_controller = getattr(base, "ToolController", None)
-    if tool_controller is not None:
-        payload["tool_number"] = getattr(tool_controller, "ToolNumber", None)
+    tool_number = _tool_number(chain)
+    if tool_number is not None:
+        payload["tool_number"] = tool_number
+    base = chain[-1]
     properties: Dict[str, Any] = {}
     for name in _OPERATION_PROPERTIES:
         if hasattr(base, name):
@@ -268,6 +307,7 @@ def _job_payload(job: Any, job_class: Any) -> Dict[str, Any]:
                 "z": [coordinates[2], coordinates[5]],
             }
     operations = getattr(getattr(job, "Operations", None), "Group", None) or ()
+    matched_operations = len(operations)
     count = 0
     for operation in operations:
         if count >= MAX_OPERATIONS:
@@ -276,6 +316,7 @@ def _job_payload(job: Any, job_class: Any) -> Dict[str, Any]:
         payload["operations"].append(_operation_payload(operation, job_class))
         count += 1
     payload["operation_count"] = count
+    payload["matched_operation_count"] = matched_operations
     return payload
 
 
@@ -319,26 +360,60 @@ def _resolve_job_class(job_class: Any) -> Any:
     return resolved
 
 
-def list_path_jobs(doc: Any, job_class: Any = None) -> Dict[str, Any]:
-    """List the Path jobs in an already-open document, changing nothing.
+def _job_matches_name(job: Any, job_name: str) -> bool:
+    """Match a job by internal name or label, allowing spaces and Unicode.
+
+    Labels are FreeCAD's user-facing identifier; a Chinese or spaced label is
+    perfectly valid there, so the match must be an equality check on the raw
+    attribute rather than a restricted character class.
+    """
+    return str(getattr(job, "Name", "")) == job_name or str(getattr(job, "Label", "")) == job_name
+
+
+def list_path_jobs(
+    doc: Any, job_class: Any = None, job_name: Optional[str] = None
+) -> Dict[str, Any]:
+    """List Path jobs in an already-open document, changing nothing.
 
     ``job_class`` is the ``PathJob.ObjectJob`` proxy type. It is resolved from
     the real workbench in production; accepting it as an argument keeps the
     object-graph logic unit-testable from ordinary Python without FreeCAD.
+
+    Filtering by ``job_name`` happens *before* any bound is applied: a named
+    job is the one the caller asked for, even if it is the 101st job in the
+    document. Only after the matching jobs are known do the per-job and
+    serialized-byte budgets decide how much can be returned, and every bound
+    reached sets ``truncated`` alongside the full ``matched_job_count``.
     """
     job_class = _resolve_job_class(job_class)
-    jobs = []
-    truncated = False
+    candidates: List[Any] = []
     for obj in doc.Objects:
         if not _is_job(obj, job_class):
             continue
-        if len(jobs) >= MAX_JOBS:
+        if job_name is not None and not _job_matches_name(obj, str(job_name)):
+            continue
+        candidates.append(obj)
+
+    jobs: List[Dict[str, Any]] = []
+    emitted_bytes = 0
+    truncated = False
+    for index, obj in enumerate(candidates):
+        if index >= MAX_JOBS:
             truncated = True
             break
-        jobs.append(_job_payload(obj, job_class))
+        payload = _job_payload(obj, job_class)
+        size = len(json.dumps(payload, ensure_ascii=False))
+        # Always emit the first match, however large, so a filtered call never
+        # answers "not found" for a job it did locate.
+        if jobs and emitted_bytes + size > MAX_PAYLOAD_BYTES:
+            truncated = True
+            break
+        jobs.append(payload)
+        emitted_bytes += size
     return {
         "jobs": jobs,
         "job_count": len(jobs),
+        "matched_job_count": len(candidates),
         "truncated": truncated,
         "read_only": True,
     }
@@ -348,25 +423,23 @@ def get_path_stats(
     doc: Any, job_name: Optional[str] = None, job_class: Any = None
 ) -> Dict[str, Any]:
     """Return an aggregate toolpath summary over one job or all jobs."""
-    listing = list_path_jobs(doc, job_class)
+    listing = list_path_jobs(doc, job_class, job_name)
     jobs = listing["jobs"]
-    if job_name is not None:
-        name = str(job_name)
-        jobs = [job for job in jobs if job["name"] == name or job["label"] == name]
-        if not jobs:
-            return {
-                "job_name": name,
-                "jobs": [],
-                "job_count": 0,
-                "operation_count": 0,
-                "operation_types": [],
-                "tools": [],
-                "path": _command_statistics(None),
-                "truncated": False,
-                "read_only": True,
-            }
+    if job_name is not None and not jobs:
+        return {
+            "job_name": str(job_name),
+            "jobs": [],
+            "job_count": 0,
+            "operation_count": 0,
+            "operation_types": [],
+            "tools": [],
+            "path": _command_statistics(None),
+            "truncated": listing["truncated"],
+            "read_only": True,
+        }
     totals: Dict[str, Any] = {
         "total": 0,
+        "total_commands": 0,
         "rapid": 0,
         "cutting": 0,
         "other": 0,
@@ -375,7 +448,13 @@ def get_path_stats(
     axes: Dict[str, List[float]] = {axis: [] for axis in _AXES}
     operation_types: Dict[str, int] = {}
     tools: Dict[str, int] = {}
+    matched_operations = 0
+    emitted_operations = 0
     for job in jobs:
+        matched_operations += job.get("matched_operation_count", job["operation_count"])
+        emitted_operations += job["operation_count"]
+        if job.get("truncated"):
+            totals["truncated"] = True
         for operation in job["operations"]:
             key = operation["chain"][-1] or "unknown"
             operation_types[key] = operation_types.get(key, 0) + 1
@@ -384,8 +463,12 @@ def get_path_stats(
                 tool_key = "T%s" % tool_number
                 tools[tool_key] = tools.get(tool_key, 0) + 1
             path = operation["path"]
-            for field in ("total", "rapid", "cutting", "other"):
-                totals[field] += path.get(field, 0)
+            # ``total`` is the sampled count so it always equals
+            # rapid+cutting+other; the real size, when the host exposes it, is
+            # carried separately so a truncated path is never read as complete.
+            totals["total"] += path.get("total", 0)
+            for field in ("total_commands", "rapid", "cutting", "other"):
+                totals[field] = totals.get(field, 0) + path.get(field, 0)
             if path.get("truncated"):
                 totals["truncated"] = True
             for axis, bounds in path.get("axes", {}).items():
@@ -400,13 +483,15 @@ def get_path_stats(
     return {
         "jobs": [job["name"] for job in jobs],
         "job_count": len(jobs),
-        "operation_count": sum(job["operation_count"] for job in jobs),
+        "operation_count": emitted_operations,
+        "matched_operation_count": matched_operations,
         "operation_types": [
             {"type": key, "count": value} for key, value in sorted(operation_types.items())
         ],
         "tools": [{"tool": key, "operations": value} for key, value in sorted(tools.items())],
         "path": {
             "total": totals["total"],
+            "total_commands": totals["total_commands"],
             "rapid": totals["rapid"],
             "cutting": totals["cutting"],
             "other": totals["other"],

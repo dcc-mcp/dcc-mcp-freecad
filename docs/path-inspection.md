@@ -12,10 +12,17 @@ Lists every Path job in the document with its stock bounds, source models,
 tool controllers, and operation sequence. Each operation carries its proxy
 chain, state, tool number, selected editable properties, and a bounded summary
 of its toolpath (command counts, axis extents, and a short G-code sample).
+The statistics come from the operation in the job's own sequence: a dress-up
+such as Dogbone stores its modified toolpath on its own `Path`, which is the
+one that will actually be cut. The tool number is found by walking the base
+chain, since a dress-up inherits its tool from the operation it wraps.
 
 A job is recognised by its `PathJob.ObjectJob` proxy, not by its name or label:
 a box called `Job` is not a CAM job. A document with no Path jobs returns
 `jobs: []`, `job_count: 0`, and `read_only: true` rather than an error.
+`get_path_stats` accepts `job_name` with spaces and non-ASCII characters
+(FreeCAD labels are user-facing text), and filters the jobs before applying
+any bound, so the 101st job is still found by name.
 
 ## `get_path_stats`
 
@@ -25,8 +32,12 @@ reports operation types by proxy class, tool usage by tool number, rapid and
 cutting command counts, and bounded axis extents.
 
 Both tools truncate output: at most a bounded number of jobs, operations, and
-G-code commands are examined, and a `truncated` flag is set whenever a limit
-was reached. A caller never receives an unbounded toolpath.
+G-code commands are examined, plus a serialized-byte budget that keeps a
+listing below the bridge's response limit. `matched_job_count` and
+`matched_operation_count` report how many items existed before truncation, and
+`truncated` is set whenever any limit was reached. A caller never receives an
+unbounded toolpath, and a dropped operation is never mistaken for a complete
+result.
 
 ## Host capability
 

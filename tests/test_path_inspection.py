@@ -11,6 +11,7 @@ byte unchanged.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -96,7 +97,13 @@ def test_a_job_is_recognised_by_its_proxy_not_its_name():
 
     result = path_contract.list_path_jobs(document, _JobProxy)
 
-    assert result == {"jobs": [], "job_count": 0, "truncated": False, "read_only": True}
+    assert result == {
+        "jobs": [],
+        "job_count": 0,
+        "matched_job_count": 0,
+        "truncated": False,
+        "read_only": True,
+    }
 
 
 def test_list_jobs_reports_a_job_with_bounded_toolpath_statistics():
@@ -124,7 +131,7 @@ def test_list_jobs_reports_a_job_with_bounded_toolpath_statistics():
 
 
 def test_a_dress_up_chain_keeps_the_base_operation_path():
-    """A dress-up with no ToolController wraps a base op that owns the Path."""
+    """A dress-up with no Path of its own wraps a base op that owns the Path."""
     _, base = _job_with_profile()
     dressup = _Object("Ramp", proxy=_DressUpProxy())
     dressup.Base = (base, ["Face1"])
@@ -137,6 +144,46 @@ def test_a_dress_up_chain_keeps_the_base_operation_path():
 
     assert listed["operations"][0]["chain"] == ["_DressUpProxy", "_DressUpProxy"]
     assert listed["operations"][0]["path"]["cutting"] == 2
+
+
+def test_a_dress_up_reports_its_own_modified_path():
+    """Dogbone stores its dress-up result on its own Path, not the base's.
+
+    FreeCAD's Dogbone writes the modified toolpath to its own ``Path`` and keeps
+    the tool on the underlying operation. Counting the base operation's Path
+    would hide the dress-up's extra moves, so the operation in the sequence is
+    the source of statistics while the tool is found along the base chain.
+    """
+    _, base = _job_with_profile()
+    base.ToolController = _Controller(3)
+    dressup = _Object("Dogbone", proxy=_DressUpProxy())
+    dressup.Base = (base, ["Face1"])
+    # The dress-up's own Path has more cutting moves than the base operation.
+    dressup.Path = _Path(
+        [
+            _Command("G1", {"X": 1.0}),
+            _Command("G1", {"X": 2.0}),
+            _Command("G1", {"X": 3.0}),
+            _Command("G1", {"X": 4.0}),
+            _Command("G1", {"X": 5.0}),
+        ]
+    )
+    job = _Object("Job", proxy=_JobProxy())
+    job.Model = _Group([])
+    job.Tools = _Group([])
+    job.Operations = _Group([dressup])
+
+    listed = path_contract.list_path_jobs(_Document([job]), _JobProxy)["jobs"][0]
+    operation = listed["operations"][0]
+
+    assert operation["chain"] == ["_DressUpProxy", "_DressUpProxy"]
+    assert operation["path"]["total"] == 5
+    assert operation["path"]["cutting"] == 5
+    assert operation["tool_number"] == 3
+
+    stats = path_contract.get_path_stats(_Document([job]), job_class=_JobProxy)
+    assert stats["path"]["cutting"] == 5
+    assert stats["tools"] == [{"tool": "T3", "operations": 1}]
 
 
 def test_command_statistics_are_bounded_and_flag_truncation():
@@ -184,6 +231,120 @@ def test_stats_filter_by_job_name_or_label():
 
     assert by_name["path"]["cutting"] == 2
     assert by_label["path"]["cutting"] == 2
+
+
+def test_a_label_with_spaces_or_unicode_is_accepted():
+    """FreeCAD labels are user-facing: spaces and Chinese characters are legal.
+
+    A name filter restricted to identifier characters silently reported such a
+    job as absent, so the equality match must work on the raw attribute.
+    """
+    job, base = _job_with_profile()
+    job.Label = "面板 作业 A"
+
+    by_label = path_contract.get_path_stats(_Document([job]), "面板 作业 A", _JobProxy)
+
+    assert by_label["job_count"] == 1
+    assert by_label["path"]["cutting"] == 2
+
+
+def test_job_name_schema_accepts_spaces_and_unicode_but_not_control_characters():
+    """The advertised input schema must match what the matcher accepts."""
+    import re
+
+    import yaml
+
+    skills = Path(__file__).parents[1] / "src" / "dcc_mcp_freecad" / "skills"
+    catalog = yaml.safe_load((skills / "freecad-path" / "tools.yaml").read_text(encoding="utf-8"))
+    tools = {tool["name"]: tool for tool in catalog["tools"]}
+    pattern = tools["get_path_stats"]["input_schema"]["properties"]["job_name"]["pattern"]
+
+    for value in ("Job", "Panel job", "面板 作业 A"):
+        assert re.search(pattern, value), value
+    assert not re.search(pattern, "bad\nname")
+    assert re.search(pattern, "面板 作业 A") is not None
+
+
+# ---------------------------------------------------------------------------
+# Large-document regressions: filter first, then bound with a global budget.
+# ---------------------------------------------------------------------------
+
+
+def _named_job(name):
+    job, _ = _job_with_profile()
+    job.Name = name
+    job.Label = name
+    return job
+
+
+def test_named_job_beyond_the_job_cap_is_still_found():
+    """The 101st job must not look empty just because earlier jobs consumed the cap."""
+    jobs = [_named_job("J%d" % index) for index in range(path_contract.MAX_JOBS + 5)]
+    target = jobs[path_contract.MAX_JOBS]
+    target.Name = "Target"
+    target.Label = "Target"
+
+    listing = path_contract.list_path_jobs(_Document(jobs), _JobProxy, job_name="Target")
+    stats = path_contract.get_path_stats(_Document(jobs), "Target", _JobProxy)
+
+    assert listing["matched_job_count"] == 1
+    assert listing["job_count"] == 1
+    assert listing["jobs"][0]["name"] == "Target"
+    assert stats["job_count"] == 1
+    assert stats["path"]["cutting"] == 2
+    assert stats["truncated"] is False
+
+
+def test_operations_beyond_the_cap_are_reported_as_truncated():
+    """Dropping the 201st operation without a flag looked like a complete job."""
+    job, base = _job_with_profile()
+    extras = []
+    for index in range(path_contract.MAX_OPERATIONS + 5):
+        op, _ = _job_with_profile()
+        op.Name = "Op%d" % index
+        extras.append(op)
+    job.Operations = _Group(extras)
+
+    listed = path_contract.list_path_jobs(_Document([job]), _JobProxy)["jobs"][0]
+    stats = path_contract.get_path_stats(_Document([job]), job_class=_JobProxy)
+
+    assert listed["operation_count"] == path_contract.MAX_OPERATIONS
+    assert listed["matched_operation_count"] == path_contract.MAX_OPERATIONS + 5
+    assert listed["truncated"] is True
+    assert stats["matched_operation_count"] == path_contract.MAX_OPERATIONS + 5
+    assert stats["truncated"] is True
+
+
+def test_a_large_listing_is_bounded_by_the_global_byte_budget(monkeypatch):
+    """Jobs are filtered first, then emitted only while the payload fits.
+
+    The bridge refuses results above 16 MiB; a 33 MiB listing of many Normal
+    jobs hit that ceiling even though every individual job was small.
+    """
+    monkeypatch.setattr(path_contract, "MAX_PAYLOAD_BYTES", 4096)
+    jobs = [_named_job("J%d" % index) for index in range(60)]
+
+    result = path_contract.list_path_jobs(_Document(jobs), _JobProxy)
+
+    assert result["matched_job_count"] == 60
+    assert 0 < result["job_count"] < 60
+    assert result["truncated"] is True
+    serialized = sum(len(json.dumps(job)) for job in result["jobs"])
+    assert serialized <= 4096
+
+
+def test_command_totals_use_the_real_count_after_sampling():
+    """A 3000-command path sampled at 500 must not be reported as 500 total."""
+    job, base = _job_with_profile()
+    commands = [_Command("G1", {"X": float(i)}) for i in range(3000)]
+    base.Path = _Path(commands)
+    base.Path.Count = len(commands)
+
+    stats = path_contract.get_path_stats(_Document([job]), job_class=_JobProxy)
+
+    assert stats["path"]["truncated"] is True
+    assert stats["path"]["total"] == path_contract.MAX_COMMANDS
+    assert stats["path"]["total_commands"] == 3000
 
 
 # ---------------------------------------------------------------------------
