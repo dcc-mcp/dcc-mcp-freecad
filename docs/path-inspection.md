@@ -39,6 +39,14 @@ listing below the bridge's response limit. `matched_job_count` and
 unbounded toolpath, and a dropped operation is never mistaken for a complete
 result.
 
+The true command count comes from the native `Path.Size` (FreeCAD 1.0+ reports
+`Size`, not `Count`), so a sampled path still reports its real
+`total_commands`. FreeCAD's `Path.Commands` getter copies every command into a
+new list, so a huge toolpath is gated *before* that copy: summaries above the
+materialisation limit return the real `total_commands` with `truncated: true`
+and `detail_available: false`, and never read `Commands` at all. Small paths
+keep the bounded command sample and axis extents.
+
 ## Host capability
 
 `get_capabilities` reports a `path` block with `status`, `reason`, and

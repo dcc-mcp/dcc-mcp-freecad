@@ -42,4 +42,6 @@ list that looks like a clean document.
 
 Output is bounded. Command statistics sample at most a few G-code lines and
 report a `truncated` flag when a job is larger than the bound, so a large
-toolpath cannot flood an agent's context.
+toolpath cannot flood an agent's context. The true command count uses the
+native `Path.Size`; paths too large to materialise are reported as truncated
+with `detail_available: false` without ever copying their full command list.

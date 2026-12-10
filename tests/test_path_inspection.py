@@ -40,8 +40,22 @@ class _Command:
 
 
 class _Path:
+    """Stand-in for a native FreeCAD Path.
+
+    A real ``Path`` exposes ``Size`` (an O(1) command count); the ``Commands``
+    getter copies every command into a new list. The fixture mirrors both, and
+    counts getter reads so a test can prove an oversized path is never copied.
+    """
+
     def __init__(self, commands):
-        self.Commands = list(commands)
+        self._commands = list(commands)
+        self.Size = len(self._commands)
+        self.commands_reads = 0
+
+    @property
+    def Commands(self):
+        self.commands_reads += 1
+        return list(self._commands)
 
 
 class _Object:
@@ -189,13 +203,13 @@ def test_a_dress_up_reports_its_own_modified_path():
 def test_command_statistics_are_bounded_and_flag_truncation():
     commands = [_Command("G1", {"X": float(i), "Y": 1.0, "Z": 2.0}) for i in range(600)]
     path = _Path(commands)
-    path.Count = len(commands)
 
     result = path_contract._command_statistics(path)
 
     assert result["total"] == path_contract.MAX_COMMANDS
-    assert result["total_commands"] == 600
+    assert result["total_commands"] == 600  # native Path.Size, not a fixture-only Count
     assert result["truncated"] is True
+    assert result["detail_available"] is True
     assert len(result["sample"]) == 10
     assert result["axes"]["x"] == {"min": 0.0, "max": 499.0}
 
@@ -338,13 +352,61 @@ def test_command_totals_use_the_real_count_after_sampling():
     job, base = _job_with_profile()
     commands = [_Command("G1", {"X": float(i)}) for i in range(3000)]
     base.Path = _Path(commands)
-    base.Path.Count = len(commands)
 
     stats = path_contract.get_path_stats(_Document([job]), job_class=_JobProxy)
 
     assert stats["path"]["truncated"] is True
     assert stats["path"]["total"] == path_contract.MAX_COMMANDS
     assert stats["path"]["total_commands"] == 3000
+
+
+def test_statistics_use_native_size_not_a_fixture_only_count():
+    """Real FreeCAD 1.0.2 Path exposes ``Size``, never ``Count``.
+
+    The old fixture added ``Count`` by hand, so a truncated path reported its
+    real total in tests but 0 on every real host. A Path with only ``Size``
+    must be summarised correctly.
+    """
+
+    class _NativePath:
+        """Like a real Path: Size available, no Count attribute at all."""
+
+        def __init__(self, count):
+            self.Size = count
+            self.Commands = [_Command("G1", {"X": float(i)}) for i in range(count)]
+
+    path = _NativePath(700)
+
+    result = path_contract._command_statistics(path)
+
+    assert result["total_commands"] == 700
+    assert result["truncated"] is True
+    assert result["total"] == path_contract.MAX_COMMANDS
+
+
+def test_oversized_path_is_gated_before_its_commands_are_copied(monkeypatch):
+    """The native Size is a resource gate; a huge path is never materialised.
+
+    ``Path.Commands`` copies every command, so a million-command toolpath would
+    exhaust memory if the sample limit were the only bound. Gate on Size first
+    and return an explicitly incomplete summary without touching ``Commands``.
+    """
+    monkeypatch.setattr(path_contract, "MAX_COMMANDS_MATERIALIZE", 1000)
+    huge = _Path([_Command("G1") for _ in range(1000 + 5)])
+    job, base = _job_with_profile()
+    base.Path = huge
+
+    result = path_contract._command_statistics(huge)
+    listed = path_contract.list_path_jobs(_Document([job]), _JobProxy)["jobs"][0]
+    stats = path_contract.get_path_stats(_Document([job]), job_class=_JobProxy)
+
+    assert huge.commands_reads == 0  # Commands getter never called
+    for summary in (result, listed["operations"][0]["path"], stats["path"]):
+        assert summary["total_commands"] == 1005
+        assert summary["truncated"] is True
+        assert summary["detail_available"] is False
+    assert result["total"] == 0
+    assert result["sample"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -501,6 +563,56 @@ def test_real_host_lists_and_summarises_a_profile_job_without_touching_it(tmp_pa
     assert stats["path"]["cutting"] == operation["path"]["cutting"]
     assert stats["operation_types"] == [{"type": "ObjectProfile", "count": 1}]
     assert document.read_bytes() == before, "a read-only inspection must not change the document"
+
+
+@pytest.mark.freecad
+@pytest.mark.skipif(not _real_freecad(), reason="FREECAD_TEST_EXECUTABLE is not set")
+def test_real_host_path_uses_size_for_command_counts(tmp_path: Path):
+    """A real Path exposes ``Size``; the summary must read it, not ``Count``."""
+    import subprocess
+
+    executable = _real_freecad()
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import FreeCAD as App\n"
+        "import Path.Main.Job as PathJob\n"
+        "import Path.Op.Profile as ProfileOp\n"
+        "doc = App.newDocument('SizeProbe')\n"
+        "box = doc.addObject('Part::Box', 'Plate')\n"
+        "box.Length = 80; box.Width = 50; box.Height = 20\n"
+        "doc.recompute()\n"
+        "job = doc.addObject('Path::FeaturePython', 'Job')\n"
+        "PathJob.ObjectJob(job, [box])\n"
+        "doc.recompute()\n"
+        "op = doc.addObject('Path::FeaturePython', 'Profile')\n"
+        "ProfileOp.ObjectProfile(op, 'Profile')\n"
+        "op.Base = (job.Model.Group[0], ['Face6'])\n"
+        "op.ToolController = job.Tools.Group[0]\n"
+        "job.Operations.addObject(op)\n"
+        "doc.recompute()\n"
+        "path = op.Path\n"
+        "assert hasattr(path, 'Size'), 'native Path must expose Size'\n"
+        "assert len(path.Commands) == path.Size\n"
+        "doc.saveAs(%r)\n" % str(tmp_path / "size_probe.FCStd")
+        + "\n"
+        + "open(%r, 'w').write(str(path.Size))\n" % str(tmp_path / "size.txt"),
+        encoding="utf-8",
+    )
+    subprocess.run([executable, str(probe)], check=True, capture_output=True, timeout=300)
+
+    expected_size = int((tmp_path / "size.txt").read_text(encoding="utf-8"))
+    stats = FreecadBridge(executable, allowed_roots=[tmp_path]).path_stats(
+        str(tmp_path / "size_probe.FCStd"), job_name="Job"
+    )
+    summary = stats["path"]
+
+    # This is the exact regression: reading Count instead of Size reported 0
+    # on a real host, so the aggregate must equal the native Size verbatim.
+    assert expected_size > 0
+    assert summary["total_commands"] == expected_size
+    assert summary["total"] == expected_size
+    assert summary["detail_available"] is True
+    assert summary["truncated"] is False
 
 
 @pytest.mark.freecad

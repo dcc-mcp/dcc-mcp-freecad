@@ -33,6 +33,12 @@ HOST_LIMITED = "host_limited"
 MAX_JOBS = 100
 MAX_OPERATIONS = 200
 MAX_COMMANDS = 500
+# Reading ``Path.Commands`` on a real host copies every command into a brand
+# new Python list before Python sees it. A million-command path would therefore
+# materialise a million wrappers before any of our own bounds run. The native
+# ``Path.Size`` is O(1); use it as a gate so an oversized path is never copied.
+# Contracts/tests may raise this to force the gate; production stays small.
+MAX_COMMANDS_MATERIALIZE = 10000
 MAX_COMMAND_PARAMETERS = 8
 MAX_LABEL_LENGTH = 256
 MAX_POST_ARGS_LENGTH = 512
@@ -161,7 +167,16 @@ def _tool_number(chain: List[Any]) -> Optional[Any]:
 
 
 def _command_statistics(path: Any) -> Dict[str, Any]:
-    """Summarise a Path's toolpath without copying the whole command list."""
+    """Summarise a Path's toolpath without copying a large command list.
+
+    FreeCAD's ``Path.Commands`` getter builds a fresh Python list of every
+    command, so iterating it on a million-command toolpath would materialise a
+    million wrappers before any bound here applies. The native ``Path.Size``
+    is an O(1) count (``Count`` is accepted for older/test doubles). It is read
+    first as a resource gate: an oversized path is reported with its real
+    ``total_commands``, ``truncated=True`` and ``detail_available=False`` and
+    the command list is never touched.
+    """
     result: Dict[str, Any] = {
         "total": 0,
         "total_commands": 0,
@@ -170,9 +185,21 @@ def _command_statistics(path: Any) -> Dict[str, Any]:
         "other": 0,
         "axes": {},
         "truncated": False,
+        "detail_available": True,
         "sample": [],
     }
     if path is None:
+        return result
+    size_value = getattr(path, "Size", None)
+    if size_value is None:
+        size_value = getattr(path, "Count", None)
+    size = _number(size_value)
+    if size is not None:
+        result["total_commands"] = int(size)
+    if size is not None and size > MAX_COMMANDS_MATERIALIZE:
+        # Gate before reading ``Commands``: the getter copies the whole list.
+        result["truncated"] = True
+        result["detail_available"] = False
         return result
     commands = getattr(path, "Commands", None)
     if commands is None:
@@ -215,14 +242,12 @@ def _command_statistics(path: Any) -> Dict[str, Any]:
         if values:
             bounds[axis] = {"min": min(values), "max": max(values)}
     result["axes"] = bounds
-    if result["truncated"]:
-        # FreeCAD's Path object exposes a full command count even when the
-        # iterable is long, so report the real size when it is available. A
-        # caller must not read ``total`` as the whole toolpath after truncation.
-        actual = getattr(path, "Count", None)
-        actual_count = _number(actual)
-        if actual_count is not None:
-            result["total_commands"] = int(actual_count)
+    # ``total`` is the sampled count; ``total_commands`` is the host's real
+    # size. When the host did not expose a size, the sampled count is the only
+    # honest number we have. A caller must never read ``total`` as complete
+    # once ``truncated`` is set.
+    if result["truncated"] and result["total_commands"] == 0:
+        result["total_commands"] = count
     return result
 
 
@@ -444,6 +469,7 @@ def get_path_stats(
         "cutting": 0,
         "other": 0,
         "truncated": False,
+        "detail_available": True,
     }
     axes: Dict[str, List[float]] = {axis: [] for axis in _AXES}
     operation_types: Dict[str, int] = {}
@@ -471,6 +497,8 @@ def get_path_stats(
                 totals[field] = totals.get(field, 0) + path.get(field, 0)
             if path.get("truncated"):
                 totals["truncated"] = True
+            if not path.get("detail_available", True):
+                totals["detail_available"] = False
             for axis, bounds in path.get("axes", {}).items():
                 if axis in axes and isinstance(bounds, dict):
                     for value in bounds.values():
@@ -497,6 +525,7 @@ def get_path_stats(
             "other": totals["other"],
             "axes": bounds,
             "truncated": totals["truncated"],
+            "detail_available": totals["detail_available"],
         },
         "truncated": listing["truncated"] or totals["truncated"],
         "read_only": True,
