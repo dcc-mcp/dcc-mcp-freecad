@@ -593,7 +593,8 @@ def test_real_host_path_uses_size_for_command_counts(tmp_path: Path):
         "path = op.Path\n"
         "assert hasattr(path, 'Size'), 'native Path must expose Size'\n"
         "assert len(path.Commands) == path.Size\n"
-        "doc.saveAs(%r)\n" % str(tmp_path / "size_probe.FCStd")
+        "doc.saveAs(%r)\n"
+        % str(tmp_path / "size_probe.FCStd")
         + "\n"
         + "open(%r, 'w').write(str(path.Size))\n" % str(tmp_path / "size.txt"),
         encoding="utf-8",
