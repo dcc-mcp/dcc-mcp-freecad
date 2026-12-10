@@ -44,11 +44,13 @@ MAX_LABEL_LENGTH = 256
 MAX_POST_ARGS_LENGTH = 512
 MAX_CHAIN = 16
 
-# The bridge refuses a result file above 16 MiB. Bound the serialized jobs
-# themselves well below that so the envelope, transport fields and JSON
-# escaping cannot push a listing over the limit. A single job is at most a few
-# hundred KiB (bounded operations, each with a bounded command sample), so it
-# always fits even when it is the only emitted entry.
+# The bridge refuses a result file above 16 MiB, measured as UTF-8 *bytes* on
+# disk (``result_path.stat().st_size``). Bound the serialized jobs well below
+# that, counting encoded bytes rather than characters: a CJK label is three
+# bytes in UTF-8, so a character count could emit ~22 MiB and be rejected
+# outright instead of returning a bounded, truncated result. A single job is at
+# most a few hundred KiB (bounded operations, each with a bounded command
+# sample), so it always fits even when it is the only emitted entry.
 MAX_PAYLOAD_BYTES = 12 * 1024 * 1024
 
 # A Path command is a G-code word plus its parameters. Only the codes that move
@@ -427,7 +429,16 @@ def list_path_jobs(
             truncated = True
             break
         payload = _job_payload(obj, job_class)
-        size = len(json.dumps(payload, ensure_ascii=False))
+        # Count UTF-8 bytes, not characters, to match the bridge's on-disk
+        # ``st_size`` check; see the MAX_PAYLOAD_BYTES comment above.
+        size = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        # A bound reached anywhere below this job - an operation cap or a
+        # toolpath command cap - makes the whole listing incomplete, as the
+        # documentation promises and callers of ``truncated`` rely on.
+        if payload["truncated"] or any(
+            operation["path"]["truncated"] for operation in payload["operations"]
+        ):
+            truncated = True
         # Always emit the first match, however large, so a filtered call never
         # answers "not found" for a job it did locate.
         if jobs and emitted_bytes + size > MAX_PAYLOAD_BYTES:

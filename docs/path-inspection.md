@@ -33,11 +33,13 @@ cutting command counts, and bounded axis extents.
 
 Both tools truncate output: at most a bounded number of jobs, operations, and
 G-code commands are examined, plus a serialized-byte budget that keeps a
-listing below the bridge's response limit. `matched_job_count` and
-`matched_operation_count` report how many items existed before truncation, and
-`truncated` is set whenever any limit was reached. A caller never receives an
-unbounded toolpath, and a dropped operation is never mistaken for a complete
-result.
+listing below the bridge's response limit. The budget counts UTF-8 bytes (as
+the bridge measures the result on disk), so non-ASCII labels cannot inflate a
+listing past the limit. `matched_job_count` and `matched_operation_count` report
+how many items existed before truncation, and `truncated` is set whenever any
+limit was reached — including a truncated operation or toolpath nested inside a
+job. A caller never receives an unbounded toolpath, and a dropped operation or
+command is never mistaken for a complete result.
 
 The true command count comes from the native `Path.Size` (FreeCAD 1.0+ reports
 `Size`, not `Count`), so a sampled path still reports its real

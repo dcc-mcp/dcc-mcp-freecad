@@ -319,12 +319,14 @@ def test_operations_beyond_the_cap_are_reported_as_truncated():
         extras.append(op)
     job.Operations = _Group(extras)
 
-    listed = path_contract.list_path_jobs(_Document([job]), _JobProxy)["jobs"][0]
+    listing = path_contract.list_path_jobs(_Document([job]), _JobProxy)
+    listed = listing["jobs"][0]
     stats = path_contract.get_path_stats(_Document([job]), job_class=_JobProxy)
 
     assert listed["operation_count"] == path_contract.MAX_OPERATIONS
     assert listed["matched_operation_count"] == path_contract.MAX_OPERATIONS + 5
     assert listed["truncated"] is True
+    assert listing["truncated"] is True  # nested job flag reaches the listing
     assert stats["matched_operation_count"] == path_contract.MAX_OPERATIONS + 5
     assert stats["truncated"] is True
 
@@ -345,6 +347,47 @@ def test_a_large_listing_is_bounded_by_the_global_byte_budget(monkeypatch):
     assert result["truncated"] is True
     serialized = sum(len(json.dumps(job)) for job in result["jobs"])
     assert serialized <= 4096
+
+
+def test_listing_byte_budget_counts_utf8_bytes_not_characters(monkeypatch):
+    """CJK labels are three UTF-8 bytes each; the budget must count bytes.
+
+    The bridge rejects a result file above 16 MiB by its on-disk byte size. A
+    character count let CJK labels push the real payload well past the limit,
+    so the bridge refused the whole result instead of returning a bounded,
+    truncated listing.
+    """
+    monkeypatch.setattr(path_contract, "MAX_PAYLOAD_BYTES", 4096)
+    jobs = [_named_job("J%d" % index) for index in range(60)]
+    # Near the label cap, a CJK label's UTF-8 size is ~3x its character count,
+    # enough that a character budget overruns the real byte budget.
+    cjk_label = "面板作业" * 64  # 256 characters, all 3 bytes in UTF-8
+    for job in jobs:
+        job.Label = cjk_label
+
+    result = path_contract.list_path_jobs(_Document(jobs), _JobProxy)
+
+    assert result["matched_job_count"] == 60
+    assert 0 < result["job_count"] < 60
+    assert result["truncated"] is True
+    serialized = sum(
+        len(json.dumps(job, ensure_ascii=False).encode("utf-8")) for job in result["jobs"]
+    )
+    assert serialized <= 4096
+
+
+def test_path_truncation_propagates_to_listing_without_job_truncation():
+    """A truncated toolpath marks the listing even when no operation was dropped."""
+    job, base = _job_with_profile()
+    commands = [_Command("G1", {"X": float(i)}) for i in range(path_contract.MAX_COMMANDS + 100)]
+    base.Path = _Path(commands)
+
+    listing = path_contract.list_path_jobs(_Document([job]), _JobProxy)
+    listed = listing["jobs"][0]
+
+    assert listed["truncated"] is False  # operation cap not reached
+    assert listed["operations"][0]["path"]["truncated"] is True
+    assert listing["truncated"] is True  # path cap reaches the top level
 
 
 def test_command_totals_use_the_real_count_after_sampling():
