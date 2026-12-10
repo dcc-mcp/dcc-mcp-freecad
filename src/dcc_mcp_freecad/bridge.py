@@ -1434,6 +1434,67 @@ class FreecadBridge:
             },
         }
 
+    def _path_capability(self, status: Mapping[str, Any]) -> dict[str, Any]:
+        """Report what the host can inspect for Path jobs, or why it cannot.
+
+        A Path job is a workbench-specific Python feature, so a host without the
+        Path workbench must not look like a document with zero jobs. The probe
+        runs in the same ``system.status`` call the adapter already makes, so
+        this stays a projection of a measured report rather than a second guess.
+        """
+        probe = status.get("path") if isinstance(status, Mapping) else None
+        probe = dict(probe) if isinstance(probe, Mapping) else {}
+        state = probe.get("status", "host_limited")
+        reason = probe.get("reason")
+        if not reason:
+            if not status.get("ready"):
+                reason = "FreeCAD was not found; set DCC_MCP_FREECAD_EXECUTABLE"
+            elif state != "available":
+                reason = "This FreeCAD host did not report Path workbench support"
+        return {
+            "status": state,
+            "reason": reason,
+            "path_workbench": bool(probe.get("path_workbench")),
+            "min_version": probe.get("min_version") or "1.0.0",
+        }
+
+    def list_path_jobs(self, document_path: str, timeout_secs: float = 120) -> dict[str, Any]:
+        """List the Path/CAM jobs in a document without opening it for writing.
+
+        A job is recognised by its ``PathJob.ObjectJob`` proxy, not by its name
+        or label. A document with no jobs returns an empty list rather than an
+        error, and the source file is only ever read.
+        """
+        document = self._document_path(document_path)
+        before = sha256_file(document)
+        result = self._invoke("path.list_jobs", {"document_path": str(document)}, timeout_secs)
+        changed = _assert_source_unchanged(document, before)
+        if changed:
+            raise BridgeError(
+                "list_path_jobs %s; a read-only inspection must not write the document" % changed
+            )
+        return result
+
+    def path_stats(
+        self, document_path: str, job_name: Optional[str] = None, timeout_secs: float = 120
+    ) -> dict[str, Any]:
+        """Summarise toolpaths and operation sequences for Path jobs.
+
+        The caller may name a job by its internal name or label; omitting it
+        aggregates all jobs. Output is bounded so a large toolpath cannot fill
+        the caller's context, with a truncation flag when that bound is hit.
+        """
+        document = self._document_path(document_path)
+        before = sha256_file(document)
+        request: dict[str, Any] = {"document_path": str(document), "job_name": job_name}
+        result = self._invoke("path.stats", request, timeout_secs)
+        changed = _assert_source_unchanged(document, before)
+        if changed:
+            raise BridgeError(
+                "path_stats %s; a read-only inspection must not write the document" % changed
+            )
+        return result
+
     def list_faces(
         self, document_path: str, object_name: str, timeout_secs: float = 120
     ) -> dict[str, Any]:
@@ -1540,8 +1601,12 @@ class FreecadBridge:
         # drift apart. The parts and render blocks describe the running process
         # rather than a tool schema, so the bridge computes them and passes them
         # in. See dcc_mcp_freecad.capabilities.
+        #
+        # status() runs a FreeCAD child, so call it once and share the report:
+        # every probe (render, drawing, path) reads the same host measurement.
+        status = self.status()
         return build_capabilities(
-            host_status=self.status(),
+            host_status=status,
             import_extensions=_IMPORT_SUFFIXES,
             export_extensions=_EXPORT_SUFFIXES,
             parts={
@@ -1552,8 +1617,9 @@ class FreecadBridge:
                 # answer a caller can act on when the solver is missing.
                 "fem": self.fem_capabilities(),
             },
-            render={"render_view": self._render_capability(self.status())},
-            drawing=self._drawing_capability(self.status()),
+            render={"render_view": self._render_capability(status)},
+            drawing=self._drawing_capability(status),
+            path=self._path_capability(status),
             max_script_timeout_secs=self.max_script_timeout_secs,
         )
 

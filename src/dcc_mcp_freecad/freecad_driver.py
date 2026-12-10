@@ -11,6 +11,7 @@ import time
 _MATRIX_FILENAME = "compat_matrix.json"
 _CONTRACT_FILENAME = "write_contract.py"
 _DRAWING_FILENAME = "drawing.py"
+_PATH_FILENAME = "path_contract.py"
 _COMPAT_MODULE = None
 _SIBLING_MODULES = {}
 
@@ -103,6 +104,11 @@ def _sketch_module():
 def _drawing_module():
     """Load the TechDraw drawing module that ships next to this driver."""
     return _load_sibling_module(_DRAWING_FILENAME, "dcc_mcp_freecad_drawing")
+
+
+def _path_module():
+    """Load the read-only Path/CAM inspection module next to this driver."""
+    return _load_sibling_module(_PATH_FILENAME, "dcc_mcp_freecad_path")
 
 
 def _host_version():
@@ -873,6 +879,7 @@ def system_status(_params):
         "api_probe": _probe_breaking_changes(reported),
         "gui_library": _gui_library_probe(),
         "drawing": _probe_drawing(),
+        "path": _path_module()._probe_path(),
     }
 
 
@@ -943,6 +950,28 @@ def document_validate(params):
             "empty_shape_objects": empty_shapes,
             "object_count": len(doc.Objects),
         }
+    finally:
+        _close_document(App, doc)
+
+
+def path_list_jobs(params):
+    """List Path jobs in a document. Read-only: no recompute and no save."""
+    import FreeCAD as App
+
+    doc = _open_document(App, params["document_path"])
+    try:
+        return _path_module().list_path_jobs(doc)
+    finally:
+        _close_document(App, doc)
+
+
+def path_stats(params):
+    """Summarise toolpaths in a document. Read-only: no recompute and no save."""
+    import FreeCAD as App
+
+    doc = _open_document(App, params["document_path"])
+    try:
+        return _path_module().get_path_stats(doc, params.get("job_name"))
     finally:
         _close_document(App, doc)
 
@@ -6783,6 +6812,8 @@ _METHODS = {
     "document.create": document_create,
     "document.inspect": document_inspect,
     "document.validate": document_validate,
+    "path.list_jobs": path_list_jobs,
+    "path.stats": path_stats,
     "document.save_copy": document_save_copy,
     "document.render_view": document_render_view,
     "document.remove_object": document_remove_object,
