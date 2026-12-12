@@ -1,0 +1,31 @@
+{
+  "product": "DCC Buddy",
+  "host": "freecad",
+  "source": "dcc-mcp/artwork",
+  "revision": "93d5f7b55ddb6877c1e3857d3e64252e6b17d667",
+  "version": "0.2.0-rc.1",
+  "manifest": "studio/adapters/manifest.json",
+  "manifestSha256": "29e3a18cd433cdf2c53e8a2fc39cbd134d61b2cbda1989c59490e35a804f4e74",
+  "assets": [
+    {
+      "path": "docs/assets/dcc-mcp-freecad.svg",
+      "source": "studio/adapters/freecad/lockup-light.svg",
+      "sha256": "37e1cc127d4533e489f7865ad10e886a04a2580850a57f3e6f7e880d45e2874d"
+    },
+    {
+      "path": "docs/assets/dcc-mcp-freecad-dark.svg",
+      "source": "studio/adapters/freecad/lockup-dark.svg",
+      "sha256": "5ce7ed05627a5a423516d5d94cbdeba12f4f65e7222633b66f69bfd911606bd2"
+    },
+    {
+      "path": "docs/assets/dcc-buddy-freecad-icon.svg",
+      "source": "studio/adapters/freecad/icon-light.svg",
+      "sha256": "8c4a71732df7dae8b79014bcea672a3f8b7c7418526e97e9378ef95c0afebd4e"
+    },
+    {
+      "path": "docs/assets/dcc-buddy-freecad-icon-dark.svg",
+      "source": "studio/adapters/freecad/icon-dark.svg",
+      "sha256": "b6d1366df4cdb1e4dab4d1a5f5779722848dfff754e87b85f6bc8c11aa0ee928"
+    }
+  ]
+}

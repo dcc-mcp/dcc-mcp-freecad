@@ -1,11 +1,14 @@
-# dcc-mcp-freecad
+# DCC Buddy for FreeCAD
 
 <p align="center">
-  <img src="docs/assets/dcc-mcp-freecad.svg" alt="DCC-MCP · FREECAD" width="600">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dcc-mcp-freecad-dark.svg">
+    <img src="docs/assets/dcc-mcp-freecad.svg" alt="DCC Buddy for FreeCAD" width="600">
+  </picture>
 </p>
 
 Production FreeCAD adapter for typed, durable parametric modeling and CAD
-exchange through DCC-MCP.
+exchange through DCC Buddy.
 
 ![Parametric bracket moving through FreeCAD topology validation to a game-ready mesh](docs/images/dcc-mcp-freecad-showcase.webp)
 
@@ -13,14 +16,14 @@ _Illustrative workflow based on the live OpenSCAD → FreeCAD → Blender/Godot 
 
 <!-- dcc-mcp-coverage-pointer:start -->
 <!-- Generated from dcc-mcp-catalog.yml by scripts/generate_adapter_pointer.py in dcc-mcp/dcc-mcp-core. Do not edit by hand. -->
-## Part of the DCC-MCP host matrix
+## Part of the DCC Buddy host matrix
 
 **dcc-mcp-freecad** — FreeCAD adapter for typed parametric modeling, document
 validation, and CAD exchange.
 
-It is one of **49 host adapters** in the DCC-MCP catalog. Every adapter speaks the same
-MCP protocol and builds on the same core runtime contract; each one exposes the tools
-its own host needs on top of that.
+It is one of **49 host adapters** in the DCC Buddy catalog. Every adapter speaks the
+same MCP protocol and builds on the same core runtime contract; each one exposes the
+tools its own host needs on top of that.
 
 - [All host adapters and install metadata](https://dcc-mcp.github.io/ecosystem)
 - [Host matrix on the core README](https://github.com/dcc-mcp/dcc-mcp-core#readme)
@@ -199,7 +202,7 @@ exits, configuration, wheel upgrades, uninstall, and troubleshooting.
 | `DCC_MCP_FREECAD_PORT` | Fixed adapter port when direct addressing is required | OS-assigned |
 | `DCC_MCP_FREECAD_PARTS_LIBRARY` | `os.pathsep`-separated local standard-parts library directories | none — `list_parts` reports `parts_library_unavailable` |
 
-The service is a standalone DCC-MCP instance with no GUI PID. Every operation
+The service is a standalone DCC Buddy instance with no GUI PID. Every operation
 launches a clean FreeCADCmd process in safe mode with a temporary user config.
 
 ## Recoverability
