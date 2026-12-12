@@ -5,7 +5,7 @@ build-backend="hatchling.build"
 [project]
 name="dcc-mcp-freecad"
 version="0.12.0"
-description="Production FreeCAD adapter for typed parametric modeling, document validation, and CAD exchange"
+description="DCC Buddy for FreeCAD — Create and validate parametric models through MCP"
 readme="README.md"
 requires-python=">=3.7"
 license={text="MIT"}

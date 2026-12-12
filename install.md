@@ -1,5 +1,10 @@
 # Installing dcc-mcp-freecad
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dcc-buddy-freecad-icon-dark.svg">
+  <img align="right" src="docs/assets/dcc-buddy-freecad-icon.svg" width="32" height="32" alt="">
+</picture>
+
 This is the canonical standalone adapter runbook. Agents should read the
 [raw file](https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-freecad/main/install.md)
 before changing an installation.
@@ -216,7 +221,7 @@ dcc-mcp-freecad verify --json
 A successful response reports the resolved executable, actual FreeCAD and
 embedded Python versions, Core floor, configuration limits, and
 `directly_usable: true`. This is a real `FreeCADCmd` status invocation, not a
-path-only health claim. Start the DCC-MCP service only after exit `0`.
+path-only health claim. Start the DCC Buddy service only after exit `0`.
 
 For release acceptance, a runner with an operator-provided
 `FREECAD_TEST_EXECUTABLE` can additionally run the existing `freecad`-marked
