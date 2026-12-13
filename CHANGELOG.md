@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.0](https://github.com/dcc-mcp/dcc-mcp-freecad/compare/v0.12.0...v0.13.0) (2026-12-12)
+
+
+### Features
+
+* refresh DCC Buddy branding for FreeCAD ([ed43784](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/ed437845feb8a95ce081e122cfdfee952f2bb43f))
+* refresh DCC Buddy branding for FreeCAD ([b7e33c9](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/b7e33c9fae82671deca045e8a910c4e3504bdb4f))
+
 ## [0.12.0](https://github.com/dcc-mcp/dcc-mcp-freecad/compare/v0.11.1...v0.12.0) (2026-12-10)
 
 
