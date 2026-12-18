@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.13.1](https://github.com/dcc-mcp/dcc-mcp-freecad/compare/v0.13.0...v0.13.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* raise FreeCAD Core dependency baseline to 0.22.2 ([472e369](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/472e369c1b0b38385b6c7ca3836a72e59a9f777f))
+* raise FreeCAD Core dependency baseline to 0.22.2 ([7a29661](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/7a296613790506fe381d8b24ab7acf5ccb7b8cc6))
+
 ## [0.13.0](https://github.com/dcc-mcp/dcc-mcp-freecad/compare/v0.12.0...v0.13.0) (2026-12-12)
 
 
