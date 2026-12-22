@@ -54,9 +54,12 @@ _RENDER_SUFFIX = ".png"
 _IMPORT_SUFFIXES = {".brep", ".brp", ".iges", ".igs", ".obj", ".step", ".stl", ".stp"}
 _EXPORT_SUFFIXES = _IMPORT_SUFFIXES | {".3mf"}
 _DRAWING_SUFFIXES = {".pdf", ".svg"}
+_DRAWING_VIEWS = frozenset(("isometric", "front", "top", "right"))
 # A page owns a template object and one view per direction, both named
 # after it, so the caller-supplied name has to leave room for suffixes.
 _MAX_PAGE_NAME = 48
+_MAX_DRAWING_OBJECTS = 100
+_MAX_DRAWING_VIEWS = 8
 _OBJECT_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 # Document discovery bounds. A listing is a filesystem walk, so the only thing
@@ -3310,6 +3313,147 @@ class FreecadBridge:
                     "overwritten": replaced_existing,
                 }
             )
+            return result
+        finally:
+            if staged.exists():
+                staged.unlink()
+            _remove_staged_backups(staged)
+
+    def inspect_drawing_page(
+        self,
+        document_path: str,
+        page_name: str,
+        timeout_secs: float = 120,
+    ) -> dict[str, Any]:
+        """Inspect one TechDraw page's saved layout and view source links.
+
+        Pure read: the document is opened in an isolated FreeCAD process and
+        never saved, so the source bytes stay untouched.
+        """
+        document = self._document_path(document_path)
+        page = self._object_name(page_name)
+        return self._invoke(
+            "drawing.inspect_page",
+            {"document_path": str(document), "page_name": page},
+            timeout_secs,
+        )
+
+    def create_drawing_copy(
+        self,
+        source_path: str,
+        output_path: str,
+        object_names: Sequence[str],
+        views: Optional[Sequence[str]] = None,
+        scale: Optional[float] = None,
+        page_name: Optional[str] = None,
+        overwrite: bool = False,
+        timeout_secs: float = 300,
+    ) -> dict[str, Any]:
+        """Create a TechDraw page on a new document copy, leaving the source intact.
+
+        A failed or rejected page creation never publishes the copy or touches
+        the source. The new copy is reopened in a separate native process and
+        its page, template and view source links are verified against the
+        request before success is reported.
+        """
+        source = self._document_path(source_path)
+        output = self._output_path(output_path, {_DOCUMENT_SUFFIX})
+        if source == output:
+            raise BridgeError("Drawing copies must not replace the source")
+        if not object_names or len(object_names) > _MAX_DRAWING_OBJECTS:
+            raise BridgeError(
+                "object_names must contain between 1 and %d names" % _MAX_DRAWING_OBJECTS
+            )
+        names = [self._object_name(name) for name in object_names]
+        if len(set(names)) != len(names):
+            raise BridgeError("object_names must be unique")
+        selected_views = (
+            list(views) if views is not None else ["isometric", "front", "top", "right"]
+        )
+        if not selected_views or len(selected_views) > _MAX_DRAWING_VIEWS:
+            raise BridgeError("views must contain between 1 and %d names" % _MAX_DRAWING_VIEWS)
+        if len(set(selected_views)) != len(selected_views):
+            raise BridgeError("views must be unique")
+        for view in selected_views:
+            if view not in _DRAWING_VIEWS:
+                raise BridgeError("Unsupported drawing view: %s" % view)
+        if page_name is not None:
+            if not page_name or len(page_name) > _MAX_PAGE_NAME:
+                raise BridgeError("page_name must be between 1 and %d characters" % _MAX_PAGE_NAME)
+            page_name = self._object_name(page_name)
+        replaced_existing = output.exists()
+        if replaced_existing and not overwrite:
+            raise BridgeError(_OUTPUT_EXISTS_MESSAGE)
+        descriptor, temp_name = tempfile.mkstemp(
+            prefix=".%s." % output.stem, suffix=output.suffix, dir=str(output.parent)
+        )
+        os.close(descriptor)
+        staged = Path(temp_name)
+        staged.unlink()
+        try:
+            request = {
+                "source_path": str(source),
+                "output_path": str(staged),
+                "object_names": names,
+                "views": selected_views,
+                "scale": scale,
+                "page_name": page_name,
+            }
+            try:
+                with self._rejecting_nonzero_exit():
+                    result = self._invoke("drawing.create_copy", request, timeout_secs)
+            except BaseException as exc:
+                raise _unstage_failure(exc, staged, output) from None
+            if not staged.is_file() or staged.stat().st_size <= 0:
+                raise BridgeError("FreeCAD did not create a durable drawing copy")
+            # Read the page back from the staged copy before publishing it, so a
+            # broken source link or misplaced view cannot reach output_path.
+            page_name = result.get("page_name")
+            if page_name is None:
+                raise BridgeError("FreeCAD did not report the created drawing page name")
+            checked = self._invoke(
+                "drawing.inspect_page",
+                {
+                    "document_path": str(staged),
+                    "page_name": page_name,
+                    "expected_object_names": names,
+                    "expected_views": selected_views,
+                    "expected_scale": result.get("scale"),
+                    "expected_template": (result.get("template") or {}).get("builtin"),
+                },
+                timeout_secs,
+            )
+            checked_views = checked.get("views") or []
+            expected_objects = sorted(names)
+            if checked.get("view_count") != len(selected_views) or len(checked_views) != len(
+                selected_views
+            ):
+                raise BridgeError(
+                    "Reopened drawing copy has %s views instead of %d"
+                    % (checked.get("view_count"), len(selected_views))
+                )
+            for index, entry in enumerate(checked_views):
+                if sorted(entry.get("sources") or ()) != expected_objects:
+                    raise BridgeError(
+                        "Reopened drawing view %s references %s instead of %s"
+                        % (index, entry.get("sources"), expected_objects)
+                    )
+            result = _replace_staged_path(result, staged, output)
+            result["page"] = _replace_staged_path(checked, staged, output)
+            result.update(
+                {
+                    "source_path": str(source),
+                    "output_path": str(output),
+                    "bytes": staged.stat().st_size,
+                    "sha256": sha256_file(staged),
+                    "overwritten": replaced_existing,
+                }
+            )
+            check_dcc_cancelled()
+            if overwrite:
+                os.replace(str(staged), str(output))
+            else:
+                _publish_exclusive(staged, output)
             return result
         finally:
             if staged.exists():
