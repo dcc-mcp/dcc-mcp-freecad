@@ -3176,22 +3176,17 @@ def drawing_create_copy(params):
     """Stage a new document copy and create a TechDraw page on it.
 
     The source is copied to a sibling staging file, so a failed page creation
-    leaves the original byte-for-byte intact. The caller reopens and verifies
+    leaves the original byte-for-byte intact. ``drawing_create_page`` owns the
+    single open/save/close cycle on that copy; the caller reopens and verifies
     the staged copy before publishing it.
     """
-    import FreeCAD as App
-
     source_path = _required(params, "source_path", "drawing.create_copy")
     output_path = _required(params, "output_path", "drawing.create_copy")
     shutil.copy2(source_path, output_path)
-    doc = _open_document(App, output_path)
-    try:
-        result = drawing_create_page(dict(params, document_path=output_path))
-        result["source_path"] = source_path
-        result["output_path"] = output_path
-        return result
-    finally:
-        _close_document(App, doc)
+    result = drawing_create_page(dict(params, document_path=output_path))
+    result["source_path"] = source_path
+    result["output_path"] = output_path
+    return result
 
 
 def model_linear_pattern(params):

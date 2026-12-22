@@ -1032,6 +1032,31 @@ def test_svg_drawing_elements_distinguishes_projection_from_template(tmp_path):
     assert drawing.svg_drawing_elements(str(tmp_path / "missing.svg")) == 0
 
 
+@pytest.mark.parametrize("template", ("A4_Landscape", "A4_Portrait"))
+def test_svg_drawing_elements_ignores_every_builtin_template_line(tmp_path, template):
+    """The shipped templates carry <line> rules that are not projections."""
+    template_file, _builtin, _size = drawing.resolve_template(template)
+    empty_page = tmp_path / ("empty-%s.svg" % template)
+    empty_page.write_text(Path(template_file).read_text(encoding="utf-8"), encoding="utf-8")
+
+    assert drawing.svg_drawing_elements(str(empty_page)) == 0
+
+
+def test_export_page_refuses_a_template_only_export(host, tmp_path):
+    """An export containing only the shipped template must fail read-back."""
+    doc, path = _page(host, tmp_path)
+    output = tmp_path / "drawing.svg"
+    template_file, _builtin, _size = drawing.resolve_template("A4_Landscape")
+    host.techdraw_gui.payload[".svg"] = Path(template_file).read_bytes()
+
+    with pytest.raises(write_contract.WriteVerificationError) as excinfo:
+        freecad_driver.drawing_export(
+            {"document_path": path, "page_name": "Page1", "output_path": str(output)}
+        )
+
+    assert _mismatch(excinfo).check == "artifact.svg_drawing_elements"
+
+
 def test_export_page_refuses_an_svg_without_projected_geometry(host, tmp_path):
     """A valid SVG root with only template markup must not pass as a drawing."""
     doc, path = _page(host, tmp_path)
@@ -1184,24 +1209,12 @@ def test_bridge_create_drawing_copy_validates_inputs_before_the_host_runs(tmp_pa
         bridge.create_drawing_copy(str(source), output, ["1Bad"], views=["front"])
 
 
-def test_bridge_create_drawing_copy_reopen_checks_source_links(host, tmp_path):
+def test_bridge_create_drawing_copy_reopen_checks_source_links(tmp_path):
     """A staged copy whose reopened view lost a source link is refused."""
     from dcc_mcp_freecad.bridge import BridgeError, FreecadBridge
 
     source = tmp_path / "source.FCStd"
     source.write_bytes(b"original-document-bytes")
-    doc = host.app.openDocument(str(source))
-    body = doc.addObject("Part::Box", "Body")
-    body.Shape = _Shape()
-    original_open = host.app.openDocument
-
-    def open_copy(path):
-        copy = original_open(path)
-        if path != str(source) and not copy.Objects:
-            copy.Objects = list(doc.Objects)
-        return copy
-
-    host.app.openDocument = open_copy
     bridge = FreecadBridge("fake-freecadcmd", allowed_roots=[tmp_path])
     calls = []
 

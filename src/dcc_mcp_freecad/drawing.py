@@ -447,28 +447,59 @@ def svg_root_tag(path):
 
 
 SVG_ROOT_TAG = "{http://www.w3.org/2000/svg}svg"
-_SVG_ELEMENT = re.compile(r"<([A-Za-z][A-Za-z0-9:-]*)\b")
 _SVG_PROJECTION_TAGS = frozenset(("path", "polyline", "polygon", "line", "circle", "ellipse"))
+_SVG_TEMPLATE_IDS = frozenset(
+    ("drawing-frame", "title-block", "title-block-rule", "title-block-column")
+)
+_SVG_IGNORED_GROUPS = frozenset(
+    (
+        "defs",
+        "clipPath",
+        "mask",
+        "symbol",
+        "pattern",
+        "filter",
+        "marker",
+        "linearGradient",
+        "radialGradient",
+    )
+)
 
 
 def svg_drawing_elements(path):
     """Count projected linework elements in an exported SVG.
 
-    TechDraw writes its hidden-line-removed projections as ``path`` elements
-    (occasionally ``line``/``polyline``/``circle``). A page whose views projected
-    nothing still exports a valid SVG containing the border/title-block template,
-    so a root-element check alone cannot tell an empty drawing from a real one.
-    Counting only projection tags ignores template text, boxes and gradients,
-    and ElementTree validates the XML before any tag is counted.
+    TechDraw writes its hidden-line-removed projections into the ``DrawingContent``
+    group as ``path`` elements (occasionally ``line``/``polyline``/``circle``).
+    A page whose views projected nothing still exports a valid SVG containing the
+    border and title-block template -- including ``<line>`` rules -- so counting
+    tags globally would accept an empty drawing. Parse the XML once, skip
+    non-rendering definition groups, and ignore the built-in template's known
+    element IDs.
     """
-    if svg_root_tag(path) != SVG_ROOT_TAG:
-        return 0
+    import xml.etree.ElementTree as ElementTree
+
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as stream:
-            text = stream.read()
-    except OSError:
+        root = ElementTree.parse(path).getroot()
+    except (ElementTree.ParseError, OSError):
         return 0
-    return sum(1 for tag in _SVG_ELEMENT.findall(text) if tag in _SVG_PROJECTION_TAGS)
+    if root.tag != SVG_ROOT_TAG:
+        return 0
+
+    count = 0
+
+    def visit(element):
+        nonlocal count
+        tag = element.tag.rsplit("}", 1)[-1]
+        if tag in _SVG_IGNORED_GROUPS:
+            return
+        if tag in _SVG_PROJECTION_TAGS and element.get("id") not in _SVG_TEMPLATE_IDS:
+            count += 1
+        for child in element:
+            visit(child)
+
+    visit(root)
+    return count
 
 
 def _components(value):
@@ -894,17 +925,13 @@ def export_page(doc, params, read_back, app=None):
     # the Qt event loop before PagePrinter runs, the page renders as its
     # template alone while every view still reports projected edges on the
     # App side. One drain lets the queued redraw build the SVG linework.
-    try:
-        from PySide import QtWidgets
-
-        QtWidgets.QApplication.processEvents()
-    except ImportError:
+    for binding in ("PySide", "PySide2", "PySide6"):
         try:
-            from PySide2 import QtWidgets
-
-            QtWidgets.QApplication.processEvents()
+            QtWidgets = __import__(binding, fromlist=["QtWidgets"]).QtWidgets
         except ImportError:
-            pass
+            continue
+        QtWidgets.QApplication.processEvents()
+        break
 
     import TechDrawGui
 

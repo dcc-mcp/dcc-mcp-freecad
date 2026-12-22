@@ -78,7 +78,7 @@ built-in A4 landscape template:
   links intact (`Body`), and the expected projection directions, scale and
   positions;
 - `export_drawing` to SVG produced a parseable document containing projected
-  linework from both views (12 projection elements), not just template markup.
+  linework from both views (10 projection elements), not just template markup.
 
 The offline and real-host regression suites cover both the passing workflow and
 the failure cases: a stale or missing source link, a template-only SVG, and an
