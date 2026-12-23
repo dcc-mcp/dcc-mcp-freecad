@@ -489,12 +489,20 @@ class FakeTechDrawGui(types.ModuleType):
             if kind == ".pdf":
                 data = _pdf(1)
             else:
+                # TechDraw embeds the page template's SVG markup ahead of the
+                # projected view linework, so model that in the fake too.
+                template_path = getattr(getattr(page, "Template", None), "Template", None)
                 linework = b'<path d="M 0 0 L 10 10"/>' if self.projected else b""
-                data = (
-                    b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg">'
-                    + linework
-                    + b"</svg>"
-                )
+                if template_path and Path(template_path).is_file():
+                    data = (
+                        Path(template_path).read_bytes().replace(b"</svg>", linework + b"</svg>", 1)
+                    )
+                else:
+                    data = (
+                        b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg">'
+                        + linework
+                        + b"</svg>"
+                    )
         Path(path).write_bytes(data)
 
     def exportPageAsPdf(self, page, path):
@@ -1039,7 +1047,7 @@ def test_svg_drawing_elements_ignores_every_builtin_template_line(tmp_path, temp
     empty_page = tmp_path / ("empty-%s.svg" % template)
     empty_page.write_text(Path(template_file).read_text(encoding="utf-8"), encoding="utf-8")
 
-    assert drawing.svg_drawing_elements(str(empty_page)) == 0
+    assert drawing.svg_drawing_elements(str(empty_page), template_file) == 0
 
 
 def test_export_page_refuses_a_template_only_export(host, tmp_path):
@@ -1084,7 +1092,73 @@ def test_export_page_proves_projected_svg_geometry(host, tmp_path):
 
     assert "artifact.svg_root" in result["verified"]
     assert "artifact.svg_drawing_elements" in result["verified"]
-    assert drawing.svg_drawing_elements(str(output)) == 1
+    template_file, _builtin, _size = drawing.resolve_template("A4_Landscape")
+    assert drawing.svg_drawing_elements(str(output), template_file) == 1
+
+
+def test_export_page_refuses_a_custom_template_only_export(host, tmp_path):
+    """A custom .svg template's own paths must not pass as projected geometry."""
+    custom = tmp_path / "custom-template.svg"
+    custom.write_text(
+        '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" '
+        'width="297mm" height="210mm" viewBox="0 0 297 210">'
+        '<defs><path d="M 0 0 L 1 1"/></defs>'
+        '<g id="border"><path d="M 5 5 L 292 5 L 292 205 Z"/>'
+        '<line x1="5" y1="180" x2="292" y2="180"/>'
+        '<path d="M 10 190 L 40 190"/></g></svg>',
+        encoding="utf-8",
+    )
+    doc, path = _with_body(host, tmp_path)
+    freecad_driver.drawing_create_page(
+        {
+            "document_path": path,
+            "object_names": ["Body"],
+            "views": ["front"],
+            "template": str(custom),
+        }
+    )
+    host.gui.documents[doc.Name] = types.SimpleNamespace(activeView=lambda: None)
+    output = tmp_path / "custom-only.svg"
+    host.techdraw_gui.payload[".svg"] = custom.read_bytes()
+
+    with pytest.raises(write_contract.WriteVerificationError) as excinfo:
+        freecad_driver.drawing_export(
+            {"document_path": path, "page_name": "Page1", "output_path": str(output)}
+        )
+
+    assert _mismatch(excinfo).check == "artifact.svg_drawing_elements"
+    assert drawing.svg_drawing_elements(str(custom)) == 3
+    assert drawing.svg_drawing_elements(str(output), str(custom)) == 0
+
+
+def test_export_page_accepts_projected_geometry_on_a_custom_template(host, tmp_path):
+    """Subtracting the custom template still lets real projections pass."""
+    custom = tmp_path / "custom-template.svg"
+    custom.write_text(
+        '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" '
+        'width="297mm" height="210mm" viewBox="0 0 297 210">'
+        '<g id="border"><path d="M 5 5 L 292 5 L 292 205 Z"/>'
+        '<line x1="5" y1="180" x2="292" y2="180"/></g></svg>',
+        encoding="utf-8",
+    )
+    doc, path = _with_body(host, tmp_path)
+    freecad_driver.drawing_create_page(
+        {
+            "document_path": path,
+            "object_names": ["Body"],
+            "views": ["front"],
+            "template": str(custom),
+        }
+    )
+    host.gui.documents[doc.Name] = types.SimpleNamespace(activeView=lambda: None)
+    output = tmp_path / "custom-projected.svg"
+
+    result = freecad_driver.drawing_export(
+        {"document_path": path, "page_name": "Page1", "output_path": str(output)}
+    )
+
+    assert "artifact.svg_drawing_elements" in result["verified"]
+    assert drawing.svg_drawing_elements(str(output), str(custom)) == 1
 
 
 def test_inspect_drawing_page_reports_saved_links_and_layout(host, tmp_path):
@@ -1226,11 +1300,33 @@ def test_bridge_create_drawing_copy_reopen_checks_source_links(tmp_path):
                 "page_name": "Sheet",
                 "scale": 1.0,
                 "template": {"builtin": "A4_Landscape"},
+                "views": [
+                    {
+                        "name": "Sheet_Front",
+                        "view": "front",
+                        "direction": [0.0, -1.0, 0.0],
+                        "x_direction": [1.0, 0.0, 0.0],
+                        "scale": 1.0,
+                        "x_mm": 79.25,
+                        "y_mm": 105.0,
+                    }
+                ],
             }
         if method == "drawing.inspect_page":
             assert Path(params["document_path"]).parent == tmp_path
             assert Path(params["document_path"]).suffix == ".FCStd"
             assert params["expected_object_names"] == ["Body"]
+            assert params["expected_view_details"] == [
+                {
+                    "name": "Sheet_Front",
+                    "view": "front",
+                    "direction": [0.0, -1.0, 0.0],
+                    "x_direction": [1.0, 0.0, 0.0],
+                    "scale": 1.0,
+                    "x_mm": 79.25,
+                    "y_mm": 105.0,
+                }
+            ]
             return {"view_count": 1, "views": [{"sources": ["Missing"]}]}
         raise AssertionError("unexpected method: %s" % method)
 
@@ -1242,3 +1338,106 @@ def test_bridge_create_drawing_copy_reopen_checks_source_links(tmp_path):
     assert calls == ["drawing.create_copy", "drawing.inspect_page"]
     assert not output.exists()
     assert source.read_bytes() == b"original-document-bytes"
+
+
+def test_bridge_create_drawing_copy_refuses_a_nonzero_inspect_exit(tmp_path):
+    """A gate process that crashes after writing a result must not publish."""
+    from dcc_mcp_freecad.bridge import BridgeError, FreecadBridge
+
+    source = tmp_path / "source.FCStd"
+    source.write_bytes(b"original-document-bytes")
+    bridge = FreecadBridge("fake-freecadcmd", allowed_roots=[tmp_path])
+
+    def fake_invoke(method, params, timeout):
+        if method == "drawing.create_copy":
+            Path(params["output_path"]).write_bytes(b"staged-drawing")
+            return {
+                "page_name": "Sheet",
+                "scale": 1.0,
+                "template": {"builtin": "A4_Landscape"},
+                "views": [
+                    {
+                        "name": "Sheet_Front",
+                        "view": "front",
+                        "direction": [0.0, -1.0, 0.0],
+                        "x_direction": [1.0, 0.0, 0.0],
+                        "scale": 1.0,
+                        "x_mm": 79.25,
+                        "y_mm": 105.0,
+                    }
+                ],
+            }
+        if method == "drawing.inspect_page":
+            raise BridgeError("FreeCAD freecadcmd backend exited unsuccessfully (exit 11)")
+        raise AssertionError("unexpected method: %s" % method)
+
+    bridge._invoke = fake_invoke
+    output = tmp_path / "drawing.FCStd"
+    with pytest.raises(BridgeError, match="exited unsuccessfully"):
+        bridge.create_drawing_copy(str(source), str(output), ["Body"], views=["front"])
+
+    assert not output.exists()
+    assert source.read_bytes() == b"original-document-bytes"
+
+
+def test_bridge_create_drawing_copy_cleanup_errors_do_not_mask_success(tmp_path):
+    """A cleanup OSError must not turn a committed copy into a failure."""
+    from dcc_mcp_freecad.bridge import FreecadBridge
+
+    source = tmp_path / "source.FCStd"
+    source.write_bytes(b"original-document-bytes")
+    bridge = FreecadBridge("fake-freecadcmd", allowed_roots=[tmp_path])
+    staged_paths = []
+
+    def fake_invoke(method, params, timeout):
+        if method == "drawing.create_copy":
+            staged = Path(params["output_path"])
+            staged_paths.append(staged)
+            staged.write_bytes(b"staged-drawing")
+            return {
+                "page_name": "Sheet",
+                "scale": 1.0,
+                "template": {"builtin": "A4_Landscape"},
+                "views": [
+                    {
+                        "name": "Sheet_Front",
+                        "view": "front",
+                        "direction": [0.0, -1.0, 0.0],
+                        "x_direction": [1.0, 0.0, 0.0],
+                        "scale": 1.0,
+                        "x_mm": 79.25,
+                        "y_mm": 105.0,
+                    }
+                ],
+            }
+        if method == "drawing.inspect_page":
+            return {
+                "view_count": 1,
+                "views": [
+                    {
+                        "sources": ["Body"],
+                        "x_direction": [1.0, 0.0, 0.0],
+                        "x_mm": 79.25,
+                        "y_mm": 105.0,
+                    }
+                ],
+            }
+        raise AssertionError("unexpected method: %s" % method)
+
+    bridge._invoke = fake_invoke
+    original_unlink = Path.unlink
+
+    def failing_unlink(self, *args, **kwargs):
+        if self in staged_paths:
+            raise OSError("cleanup denied")
+        return original_unlink(self, *args, **kwargs)
+
+    Path.unlink = failing_unlink
+    try:
+        output = tmp_path / "drawing.FCStd"
+        result = bridge.create_drawing_copy(str(source), str(output), ["Body"], views=["front"])
+    finally:
+        Path.unlink = original_unlink
+
+    assert result["output_path"] == str(output)
+    assert output.read_bytes() == b"staged-drawing"

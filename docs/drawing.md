@@ -151,13 +151,14 @@ scales, positions, and `sources` links.
 
 ## What SVG export proves
 
-A valid SVG containing only the A4 border and title block is still an empty
-drawing. `export_drawing` therefore drains the queued offscreen view-provider
-redraw before `PagePrinter` renders, and for `.svg` additionally counts
-projected linework elements (`path`, `line`, `polyline`, `polygon`, `circle`,
-`ellipse`) after verifying the XML root. A template-only SVG fails with
-`artifact.svg_drawing_elements` instead of being reported as a successful
-export.
+A valid SVG containing only the border and title block is still an empty
+drawing, whether the template is built-in or a custom `.svg` with arbitrary
+linework. `export_drawing` therefore drains the queued offscreen view-provider
+redraw before `PagePrinter` renders, and for `.svg` counts linework elements
+(`path`, `line`, `polyline`, `polygon`, `circle`, `ellipse`) after verifying the
+XML root and subtracts the page template's own geometry count. A template-only
+SVG fails with `artifact.svg_drawing_elements` instead of being reported as a
+successful export.
 
 ## Initial supported scope
 

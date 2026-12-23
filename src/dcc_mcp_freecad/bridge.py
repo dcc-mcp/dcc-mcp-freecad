@@ -3411,18 +3411,20 @@ class FreecadBridge:
             page_name = result.get("page_name")
             if page_name is None:
                 raise BridgeError("FreeCAD did not report the created drawing page name")
-            checked = self._invoke(
-                "drawing.inspect_page",
-                {
-                    "document_path": str(staged),
-                    "page_name": page_name,
-                    "expected_object_names": names,
-                    "expected_views": selected_views,
-                    "expected_scale": result.get("scale"),
-                    "expected_template": (result.get("template") or {}).get("builtin"),
-                },
-                timeout_secs,
-            )
+            with self._rejecting_nonzero_exit():
+                checked = self._invoke(
+                    "drawing.inspect_page",
+                    {
+                        "document_path": str(staged),
+                        "page_name": page_name,
+                        "expected_object_names": names,
+                        "expected_views": selected_views,
+                        "expected_scale": result.get("scale"),
+                        "expected_template": (result.get("template") or {}).get("builtin"),
+                        "expected_view_details": result.get("views"),
+                    },
+                    timeout_secs,
+                )
             checked_views = checked.get("views") or []
             expected_objects = sorted(names)
             if checked.get("view_count") != len(selected_views) or len(checked_views) != len(
@@ -3456,9 +3458,18 @@ class FreecadBridge:
                 _publish_exclusive(staged, output)
             return result
         finally:
-            if staged.exists():
-                staged.unlink()
-            _remove_staged_backups(staged)
+            # Cleanup owns only the unique stage and its native backups. A
+            # filesystem cleanup error must not change a committed success or
+            # obscure the original native failure/cancellation.
+            try:
+                if staged.exists():
+                    staged.unlink()
+            except OSError:
+                pass
+            try:
+                _remove_staged_backups(staged)
+            except OSError:
+                pass
 
 
 def get_bridge() -> FreecadBridge:

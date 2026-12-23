@@ -448,9 +448,6 @@ def svg_root_tag(path):
 
 SVG_ROOT_TAG = "{http://www.w3.org/2000/svg}svg"
 _SVG_PROJECTION_TAGS = frozenset(("path", "polyline", "polygon", "line", "circle", "ellipse"))
-_SVG_TEMPLATE_IDS = frozenset(
-    ("drawing-frame", "title-block", "title-block-rule", "title-block-column")
-)
 _SVG_IGNORED_GROUPS = frozenset(
     (
         "defs",
@@ -466,16 +463,33 @@ _SVG_IGNORED_GROUPS = frozenset(
 )
 
 
-def svg_drawing_elements(path):
-    """Count projected linework elements in an exported SVG.
+def _visit_svg_geometry(element):
+    """Count linework tags under ``element``, skipping definition groups."""
+    count = 0
 
-    TechDraw writes its hidden-line-removed projections into the ``DrawingContent``
-    group as ``path`` elements (occasionally ``line``/``polyline``/``circle``).
-    A page whose views projected nothing still exports a valid SVG containing the
-    border and title-block template -- including ``<line>`` rules -- so counting
-    tags globally would accept an empty drawing. Parse the XML once, skip
-    non-rendering definition groups, and ignore the built-in template's known
-    element IDs.
+    def visit(node):
+        nonlocal count
+        tag = node.tag.rsplit("}", 1)[-1]
+        if tag in _SVG_IGNORED_GROUPS:
+            return
+        if tag in _SVG_PROJECTION_TAGS:
+            count += 1
+        for child in node:
+            visit(child)
+
+    visit(element)
+    return count
+
+
+def svg_drawing_elements(path, template_path=None):
+    """Count geometric linework elements in an exported SVG.
+
+    A page whose views projected nothing still exports a valid SVG containing
+    its template border and title block -- which for a custom template can
+    include arbitrary ``<path>``/``<line>`` elements. Pass ``template_path`` to
+    subtract the template's own geometry count, leaving only the elements
+    contributed by projected views. Without it, this counts all geometric
+    elements in the file.
     """
     import xml.etree.ElementTree as ElementTree
 
@@ -485,20 +499,14 @@ def svg_drawing_elements(path):
         return 0
     if root.tag != SVG_ROOT_TAG:
         return 0
-
-    count = 0
-
-    def visit(element):
-        nonlocal count
-        tag = element.tag.rsplit("}", 1)[-1]
-        if tag in _SVG_IGNORED_GROUPS:
-            return
-        if tag in _SVG_PROJECTION_TAGS and element.get("id") not in _SVG_TEMPLATE_IDS:
-            count += 1
-        for child in element:
-            visit(child)
-
-    visit(root)
+    count = _visit_svg_geometry(root)
+    if template_path is not None:
+        try:
+            template = ElementTree.parse(template_path).getroot()
+        except (ElementTree.ParseError, OSError):
+            return count
+        if template.tag == SVG_ROOT_TAG:
+            count = max(0, count - _visit_svg_geometry(template))
     return count
 
 
@@ -811,6 +819,34 @@ def inspect_page(doc, params, read_back):
                 entry["scale"],
                 "The reopened view has a different scale than the one that was applied.",
             )
+    expected_views_detail = params.get("expected_view_details")
+    if expected_views_detail is not None:
+        read_back.check(
+            len(views) == len(expected_views_detail),
+            "page.view_details_count",
+            len(expected_views_detail),
+            len(views),
+            "The reopened page has a different number of views than were created.",
+        )
+        for index, (entry, expected) in enumerate(zip(views, expected_views_detail)):
+            read_back.sequences(
+                "view.%d.x_direction" % index,
+                expected["x_direction"],
+                entry["x_direction"],
+                "A reopened view has a different horizontal projection axis.",
+            )
+            read_back.numbers(
+                "view.%d.x_mm" % index,
+                expected["x_mm"],
+                entry["x_mm"],
+                "A reopened view moved horizontally.",
+            )
+            read_back.numbers(
+                "view.%d.y_mm" % index,
+                expected["y_mm"],
+                entry["y_mm"],
+                "A reopened view moved vertically.",
+            )
 
     page_size = _page_size_of(page)
     return {
@@ -911,6 +947,9 @@ def export_page(doc, params, read_back, app=None):
         raise ValueError("Object is not a TechDraw page: %s" % page_name)
     if not (getattr(page, "Views", None) or ()):
         raise ValueError("Drawing page has no views, so it would render empty: %s" % page_name)
+    template_path = getattr(getattr(page, "Template", None), "Template", None)
+    if not isinstance(template_path, str) or not os.path.isfile(template_path):
+        raise ValueError("Drawing page has no readable template: %s" % page_name)
 
     gui = initialize()
     try:
@@ -979,11 +1018,11 @@ def export_page(doc, params, read_back, app=None):
         # A valid SVG containing only the title-block template is still an
         # empty drawing. Require real geometry elements so a page whose views
         # projected nothing cannot pass on structural file checks alone.
-        elements = svg_drawing_elements(output_path)
+        elements = svg_drawing_elements(output_path, template_path)
         read_back.check(
             elements > 0,
             "artifact.svg_drawing_elements",
-            "at least one drawn geometry element",
+            "at least one drawn geometry element beyond the template",
             elements,
             "The exported SVG contains no projected geometry, only template markup.",
         )

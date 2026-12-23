@@ -92,7 +92,8 @@ new installations use `dccmcp`.
 - Create bounded TechDraw 2D drawing pages (isometric, front, top, right) either
   in place or on a new document copy that leaves the source untouched, inspect
   a saved page's view links and layout, and export it to PDF or SVG with a
-  projected-geometry read-back.
+  read-back: PDF checks file structure and single-page count, while SVG checks
+  projected geometry elements beyond the page template.
 - Inspect Path/CAM jobs read-only (`list_path_jobs`, `get_path_stats`): list
   operations and tools, summarise toolpaths, and prove the document is unchanged.
 - Return object links, placements, shape/mesh topology counts, volume, area,
