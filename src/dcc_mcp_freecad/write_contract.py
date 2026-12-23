@@ -85,12 +85,14 @@ MUTATING_TOOLS = (
     # it owes the same proof that they exist and agree with the request.
     "analysis.run_fem",
     "drawing.create_page",
+    "drawing.create_copy",
     "drawing.export",
 )
 
 # Tools that observe state and change nothing. Kept here so the classification
 # test can prove no method is left unclassified.
 READ_ONLY_TOOLS = (
+    "drawing.inspect_page",
     "system.status",
     "system.fem_probe",
     "analysis.list_faces",

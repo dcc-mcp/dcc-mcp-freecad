@@ -3155,6 +3155,40 @@ def drawing_create_page(params):
         _close_document(App, doc)
 
 
+def drawing_inspect_page(params):
+    """Read the saved layout and view source links of one TechDraw page."""
+    import FreeCAD as App
+
+    tool = "drawing.inspect_page"
+    version = _host_version()
+    doc = _open_document(App, params["document_path"])
+    try:
+        doc.recompute()
+        read_back = _ReadBack(tool, version, params)
+        result = _drawing_module().inspect_page(doc, params, read_back)
+        result["verified"] = _verified_checks(read_back)
+        return result
+    finally:
+        _close_document(App, doc)
+
+
+def drawing_create_copy(params):
+    """Stage a new document copy and create a TechDraw page on it.
+
+    The source is copied to a sibling staging file, so a failed page creation
+    leaves the original byte-for-byte intact. ``drawing_create_page`` owns the
+    single open/save/close cycle on that copy; the caller reopens and verifies
+    the staged copy before publishing it.
+    """
+    source_path = _required(params, "source_path", "drawing.create_copy")
+    output_path = _required(params, "output_path", "drawing.create_copy")
+    shutil.copy2(source_path, output_path)
+    result = drawing_create_page(dict(params, document_path=output_path))
+    result["source_path"] = source_path
+    result["output_path"] = output_path
+    return result
+
+
 def model_linear_pattern(params):
     """Repeat a solid along a direction at a fixed spacing."""
     import FreeCAD as App
@@ -6847,6 +6881,8 @@ _METHODS = {
     "analysis.run_fem": analysis_run_fem,
     "analysis.list_faces": analysis_list_faces,
     "drawing.create_page": drawing_create_page,
+    "drawing.create_copy": drawing_create_copy,
+    "drawing.inspect_page": drawing_inspect_page,
     "drawing.export": drawing_export,
 }
 

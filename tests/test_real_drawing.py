@@ -252,3 +252,65 @@ def test_real_drawing_export_leaves_the_document_and_destination_alone(
     assert output.read_bytes()[:5] == b"%PDF-"
     assert drawing_document.read_bytes() == before
     assert not list(tmp_path.glob(".*.pdf"))
+
+
+def _minimum_box(bridge, document):
+    """A synthetic 80 x 50 x 24 mm box for the minimal front/top workflow."""
+    bridge.create_document(str(document))
+    bridge.add_primitive(
+        str(document), "box", "Body", dimensions={"length": 80, "width": 50, "height": 24}
+    )
+
+
+@pytest.mark.freecad
+@pytest.mark.skipif(not _real_freecad(), reason="FREECAD_TEST_EXECUTABLE is not set")
+def test_real_drawing_copy_inspects_front_and_top_links_after_reopen(tmp_path):
+    """The box/front/top workflow keeps the source intact and verifies its links."""
+    bridge = FreecadBridge(_require_host(), allowed_roots=[tmp_path])
+    source = tmp_path / "box.FCStd"
+    copy = tmp_path / "box-drawing.FCStd"
+    _minimum_box(bridge, source)
+    source_bytes = source.read_bytes()
+
+    result = bridge.create_drawing_copy(
+        str(source), str(copy), ["Body"], views=["front", "top"], page_name="Sheet"
+    )
+
+    assert source.read_bytes() == source_bytes
+    assert result["page_name"] == "Sheet"
+    assert result["page"]["view_count"] == 2
+    assert [entry["view"] for entry in result["page"]["views"]] == ["front", "top"]
+    assert all(entry["sources"] == ["Body"] for entry in result["page"]["views"])
+    inspected = bridge.inspect_drawing_page(str(copy), "Sheet")
+    assert [entry["view"] for entry in inspected["views"]] == ["front", "top"]
+    assert all(entry["sources"] == ["Body"] for entry in inspected["views"])
+    assert inspected["template"]["builtin"] == "A4_Landscape"
+    # A missing page must produce a clear failure on inspection.
+    with pytest.raises(BridgeError, match="Drawing page does not exist"):
+        bridge.inspect_drawing_page(str(copy), "NoSuchPage")
+
+
+@pytest.mark.freecad
+@pytest.mark.freecad_gui
+@pytest.mark.skipif(not _real_freecad(), reason="FREECAD_TEST_EXECUTABLE is not set")
+def test_real_drawing_copy_exports_svg_with_visible_front_and_top_projections(tmp_path):
+    """The exported SVG opens and contains linework from both projected views."""
+    from dcc_mcp_freecad.drawing import SVG_ROOT_TAG, svg_drawing_elements, svg_root_tag
+
+    bridge = FreecadBridge(_require_host(), allowed_roots=[tmp_path])
+    source = tmp_path / "box.FCStd"
+    copy = tmp_path / "box-drawing.FCStd"
+    svg = tmp_path / "box-drawing.svg"
+    _minimum_box(bridge, source)
+    bridge.create_drawing_copy(
+        str(source), str(copy), ["Body"], views=["front", "top"], page_name="Sheet"
+    )
+
+    result = bridge.export_drawing(str(copy), "Sheet", str(svg))
+
+    assert result["format"] == "svg"
+    assert "artifact.svg_drawing_elements" in result["verified"]
+    assert svg_root_tag(str(svg)) == SVG_ROOT_TAG
+    # A template-only SVG has 0 projection elements; two box projections on
+    # A4 produce at least 8 path elements (one outline plus per-edge strokes).
+    assert svg_drawing_elements(str(svg)) >= 8

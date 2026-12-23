@@ -117,3 +117,56 @@ returns.
 Qualification on both pinned release lines, and the two host behaviours the real
 run caught, are recorded in
 [the drawing validation report](validation/drawing-export.md).
+
+## Drawing on a new copy, and page inspection
+
+`create_drawing_copy` is the copy-preserving workflow: it takes `source_path`,
+`output_path`, and `object_names` (plus the same optional `views`, `scale` and
+`page_name` bounds as `create_drawing_page`), writes a new `.FCStd`, and leaves
+the source byte-for-byte unchanged. The staged copy is reopened in a separate
+native process and its template, view layout, scale, and every view's `Source`
+links are checked against the request before the copy is published. A missing,
+renamed, or changed referenced object fails the call rather than reporting a
+usable drawing.
+
+```json
+{"tool": "create_drawing_copy", "arguments": {
+  "source_path": "projects/enclosure.FCStd",
+  "output_path": "projects/enclosure-sheet.FCStd",
+  "object_names": ["BodyWithPort"],
+  "views": ["front", "top"]
+}}
+```
+
+`inspect_drawing_page` reads any saved page back without saving or modifying the
+document, returning its template, page size, view count, projection directions,
+scales, positions, and `sources` links.
+
+```json
+{"tool": "inspect_drawing_page", "arguments": {
+  "document_path": "projects/enclosure-sheet.FCStd",
+  "page_name": "Page1"
+}}
+```
+
+## What SVG export proves
+
+A valid SVG containing only the border and title block is still an empty
+drawing, whether the template is built-in or a custom `.svg` with arbitrary
+linework. `export_drawing` therefore drains the queued offscreen view-provider
+redraw before `PagePrinter` renders, and for `.svg` counts linework elements
+(`path`, `line`, `polyline`, `polygon`, `circle`, `ellipse`) after verifying the
+XML root and subtracts the page template's own geometry count. A template-only
+SVG fails with `artifact.svg_drawing_elements` instead of being reported as a
+successful export.
+
+## Initial supported scope
+
+Supported: bounded projected views (`isometric`, `front`, `top`, `right`, 1–8
+per page, at most 100 named Part-shape sources), built-in A4 landscape/portrait
+templates or an explicit `.svg` template under the allowed roots, auto-fitted or
+explicit uniform scale, page inspection, and PDF/SVG export.
+
+Not supported in this milestone: dimensions, annotations, callouts, balloons,
+section or detail views, custom view directions, per-view scale overrides,
+non-A4 built-in templates, and DXF/DWG or raster drawing output.

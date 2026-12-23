@@ -447,6 +447,67 @@ def svg_root_tag(path):
 
 
 SVG_ROOT_TAG = "{http://www.w3.org/2000/svg}svg"
+_SVG_PROJECTION_TAGS = frozenset(("path", "polyline", "polygon", "line", "circle", "ellipse"))
+_SVG_IGNORED_GROUPS = frozenset(
+    (
+        "defs",
+        "clipPath",
+        "mask",
+        "symbol",
+        "pattern",
+        "filter",
+        "marker",
+        "linearGradient",
+        "radialGradient",
+    )
+)
+
+
+def _visit_svg_geometry(element):
+    """Count linework tags under ``element``, skipping definition groups."""
+    count = 0
+
+    def visit(node):
+        nonlocal count
+        tag = node.tag.rsplit("}", 1)[-1]
+        if tag in _SVG_IGNORED_GROUPS:
+            return
+        if tag in _SVG_PROJECTION_TAGS:
+            count += 1
+        for child in node:
+            visit(child)
+
+    visit(element)
+    return count
+
+
+def svg_drawing_elements(path, template_path=None):
+    """Count geometric linework elements in an exported SVG.
+
+    A page whose views projected nothing still exports a valid SVG containing
+    its template border and title block -- which for a custom template can
+    include arbitrary ``<path>``/``<line>`` elements. Pass ``template_path`` to
+    subtract the template's own geometry count, leaving only the elements
+    contributed by projected views. Without it, this counts all geometric
+    elements in the file.
+    """
+    import xml.etree.ElementTree as ElementTree
+
+    try:
+        root = ElementTree.parse(path).getroot()
+    except (ElementTree.ParseError, OSError):
+        return 0
+    if root.tag != SVG_ROOT_TAG:
+        return 0
+    count = _visit_svg_geometry(root)
+    if template_path is not None:
+        try:
+            template = ElementTree.parse(template_path).getroot()
+        except (ElementTree.ParseError, OSError):
+            return count
+        if template.tag == SVG_ROOT_TAG:
+            count = max(0, count - _visit_svg_geometry(template))
+    return count
 
 
 def _components(value):
@@ -672,6 +733,178 @@ def create_page(doc, params, read_back, app):
     }
 
 
+def inspect_page(doc, params, read_back):
+    """Read one saved TechDraw page's layout and view source links.
+
+    This is a read-only host call: ``doc`` is already open in an isolated
+    process and is never saved. Optional ``expected_*`` parameters let the
+    copy workflow assert the reopened page still matches what it requested,
+    including every source object link.
+    """
+    page_name = params.get("page_name")
+    if not page_name:
+        raise ValueError("drawing.inspect_page requires parameter 'page_name'")
+    page = doc.getObject(page_name)
+    if page is None:
+        raise ValueError("Drawing page does not exist: %s" % page_name)
+    if page.TypeId != "TechDraw::DrawPage":
+        raise ValueError("Object is not a TechDraw page: %s" % page_name)
+
+    template = getattr(page, "Template", None)
+    template_name = getattr(template, "Name", None)
+    template_builtin = None
+    template_path = None
+    if template is not None:
+        template_path = getattr(template, "Template", None)
+        for builtin_name, filename in BUILTIN_TEMPLATES.items():
+            if isinstance(template_path, str) and template_path.replace("\\", "/").endswith(
+                "/" + filename
+            ):
+                template_builtin = builtin_name
+                break
+    expected_template = params.get("expected_template")
+    if expected_template is not None:
+        read_back.check(
+            template_builtin == expected_template,
+            "page.template.builtin",
+            expected_template,
+            template_builtin,
+            "The reopened page is wired to a different template than requested.",
+        )
+
+    views = []
+    for view in getattr(page, "Views", None) or ():
+        sources = sorted(item.Name for item in (getattr(view, "Source", None) or ()))
+        views.append(
+            {
+                "name": view.Name,
+                "type_id": view.TypeId,
+                "view": _view_name_for_direction(getattr(view, "Direction", None)),
+                "direction": _components_safe(getattr(view, "Direction", None)),
+                "x_direction": _components_safe(getattr(view, "XDirection", None)),
+                "sources": sources,
+                "scale": _number_safe(getattr(view, "Scale", None)),
+                "x_mm": _number_safe(getattr(view, "X", None)),
+                "y_mm": _number_safe(getattr(view, "Y", None)),
+            }
+        )
+
+    expected_objects = params.get("expected_object_names")
+    expected_views = params.get("expected_views")
+    expected_scale = params.get("expected_scale")
+    if expected_objects is not None:
+        expected_objects = sorted(expected_objects)
+        for index, entry in enumerate(views):
+            read_back.check(
+                entry["sources"] == expected_objects,
+                "view.%s.source" % index,
+                expected_objects,
+                entry["sources"],
+                "A reopened view lost or changed a referenced source object.",
+            )
+    if expected_views is not None:
+        found = [entry["view"] for entry in views]
+        read_back.check(
+            found == list(expected_views),
+            "page.views",
+            list(expected_views),
+            found,
+            "The reopened page has a different set or order of projected views.",
+        )
+    if expected_scale is not None:
+        for entry in views:
+            read_back.numbers(
+                "view.%s.scale" % entry["view"],
+                expected_scale,
+                entry["scale"],
+                "The reopened view has a different scale than the one that was applied.",
+            )
+    expected_views_detail = params.get("expected_view_details")
+    if expected_views_detail is not None:
+        read_back.check(
+            len(views) == len(expected_views_detail),
+            "page.view_details_count",
+            len(expected_views_detail),
+            len(views),
+            "The reopened page has a different number of views than were created.",
+        )
+        for index, (entry, expected) in enumerate(zip(views, expected_views_detail)):
+            read_back.sequences(
+                "view.%d.x_direction" % index,
+                expected["x_direction"],
+                entry["x_direction"],
+                "A reopened view has a different horizontal projection axis.",
+            )
+            read_back.numbers(
+                "view.%d.x_mm" % index,
+                expected["x_mm"],
+                entry["x_mm"],
+                "A reopened view moved horizontally.",
+            )
+            read_back.numbers(
+                "view.%d.y_mm" % index,
+                expected["y_mm"],
+                entry["y_mm"],
+                "A reopened view moved vertically.",
+            )
+
+    page_size = _page_size_of(page)
+    return {
+        "page_name": page_name,
+        "template": {
+            "name": template_name,
+            "builtin": template_builtin,
+            "file": template_path,
+            "width_mm": page_size[0] if page_size else None,
+            "height_mm": page_size[1] if page_size else None,
+        },
+        "view_count": len(views),
+        "views": views,
+    }
+
+
+def _number_safe(value):
+    """FreeCAD ``Quantity`` or plain number as a float, or None when absent.
+
+    Properties such as ``DrawViewPart.X`` are typed quantities on real hosts
+    (``79.25 mm``) and plain floats in the offline fake, so JSON output must
+    normalise both to a number instead of failing on a non-serialisable object.
+    """
+    if value is None:
+        return None
+    try:
+        number = float(getattr(value, "Value", value))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _components_safe(value):
+    """Vector components, or None when the host did not provide a vector."""
+    if value is None:
+        return None
+    try:
+        return _components(value)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _view_name_for_direction(direction):
+    """Match a saved view direction back to one of the named projection views."""
+    components = _components_safe(direction)
+    if components is None:
+        return None
+    try:
+        unit = _unit(components)
+    except ValueError:
+        return None
+    for name, (expected, _x_direction) in VIEWS.items():
+        target = _unit(expected)
+        if _dot(unit, target) > 1.0 - 1e-6:
+            return name
+    return None
+
+
 def initialize():
     """Start the offscreen FreeCAD GUI and return the ``FreeCADGui`` module.
 
@@ -714,6 +947,9 @@ def export_page(doc, params, read_back, app=None):
         raise ValueError("Object is not a TechDraw page: %s" % page_name)
     if not (getattr(page, "Views", None) or ()):
         raise ValueError("Drawing page has no views, so it would render empty: %s" % page_name)
+    template_path = getattr(getattr(page, "Template", None), "Template", None)
+    if not isinstance(template_path, str) or not os.path.isfile(template_path):
+        raise ValueError("Drawing page has no readable template: %s" % page_name)
 
     gui = initialize()
     try:
@@ -724,6 +960,17 @@ def export_page(doc, params, read_back, app=None):
             "(%s)" % (doc.Name, error)
         ) from None
     doc.recompute()
+    # Recompute queues the view providers' offscreen redraw; without draining
+    # the Qt event loop before PagePrinter runs, the page renders as its
+    # template alone while every view still reports projected edges on the
+    # App side. One drain lets the queued redraw build the SVG linework.
+    for binding in ("PySide", "PySide2", "PySide6"):
+        try:
+            QtWidgets = __import__(binding, fromlist=["QtWidgets"]).QtWidgets
+        except ImportError:
+            continue
+        QtWidgets.QApplication.processEvents()
+        break
 
     import TechDrawGui
 
@@ -767,6 +1014,17 @@ def export_page(doc, params, read_back, app=None):
             SVG_ROOT_TAG,
             root,
             "The exported file does not parse as an SVG document.",
+        )
+        # A valid SVG containing only the title-block template is still an
+        # empty drawing. Require real geometry elements so a page whose views
+        # projected nothing cannot pass on structural file checks alone.
+        elements = svg_drawing_elements(output_path, template_path)
+        read_back.check(
+            elements > 0,
+            "artifact.svg_drawing_elements",
+            "at least one drawn geometry element beyond the template",
+            elements,
+            "The exported SVG contains no projected geometry, only template markup.",
         )
     return {
         "page_name": page_name,

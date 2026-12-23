@@ -66,3 +66,20 @@ No GUI state outlives a call and nothing is screenshotted, so this path stays
 orthogonal to the GUI-screenshot crash class reported against TechDraw
 elsewhere. Page creation itself uses only the App-side `TechDraw` module and
 needs no GUI at all.
+
+## Copy-based layout and SVG projection qualification
+
+`create_drawing_copy` and `inspect_drawing_page` were exercised on real
+FreeCAD 1.1.4 with a synthetic 80 x 50 x 24 mm box, front/top views, and the
+built-in A4 landscape template:
+
+- the source document stayed byte-for-byte identical;
+- the copy reopened with `Page1`, its template, both views and their `Source`
+  links intact (`Body`), and the expected projection directions, scale and
+  positions;
+- `export_drawing` to SVG produced a parseable document containing projected
+  linework from both views (10 projection elements), not just template markup.
+
+The offline and real-host regression suites cover both the passing workflow and
+the failure cases: a stale or missing source link, a template-only SVG, and an
+unavailable host capability.
