@@ -9,7 +9,8 @@ on:
     branches: [main]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Unrelated label events must not cancel an in-flight CI run for the same PR.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:macos' && 'label-noise' || 'ci' }}
   cancel-in-progress: true
 
 permissions:
@@ -18,6 +19,7 @@ permissions:
 jobs:
   test:
     name: Test Python ${{ matrix.python }} on ${{ matrix.os }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:macos') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -46,6 +48,7 @@ jobs:
   # on GitHub runners (it core-dumps).
   freecad-real:
     name: Real FreeCAD ${{ matrix.freecad_version }} on ${{ matrix.os }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:macos') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -168,6 +171,7 @@ jobs:
           retention-days: 7
 
   lint-and-build:
+    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:macos') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
