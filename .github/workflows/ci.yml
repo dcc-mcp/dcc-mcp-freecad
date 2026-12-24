@@ -5,6 +5,7 @@ on:
   push:
     branches: [main, "release-please--branches--**"]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     branches: [main]
 
 concurrency:
@@ -185,4 +186,3 @@ jobs:
           python -m venv wheel-smoke
           wheel-smoke/bin/python -m pip install dist/*.whl
           wheel-smoke/bin/dcc-mcp-freecad --version
-
