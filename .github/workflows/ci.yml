@@ -5,10 +5,12 @@ on:
   push:
     branches: [main, "release-please--branches--**"]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     branches: [main]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Unrelated label events must not cancel an in-flight CI run for the same PR.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:macos' && 'label-noise' || 'ci' }}
   cancel-in-progress: true
 
 permissions:
@@ -17,20 +19,13 @@ permissions:
 jobs:
   test:
     name: Test Python ${{ matrix.python }} on ${{ matrix.os }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:macos') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: ubuntu-22.04, python: "3.7"}
-          - {os: windows-2022, python: "3.7"}
-          - {os: ubuntu-24.04, python: "3.9"}
-          - {os: windows-latest, python: "3.9"}
-          - {os: macos-latest, python: "3.9"}
-          - {os: ubuntu-latest, python: "3.12"}
-          - {os: windows-latest, python: "3.12"}
-          - {os: macos-latest, python: "3.12"}
+        include: ${{ fromJSON((github.event_name == 'workflow_dispatch' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:macos')) && '[{"os":"ubuntu-22.04","python":"3.7"},{"os":"windows-2022","python":"3.7"},{"os":"ubuntu-24.04","python":"3.9"},{"os":"windows-latest","python":"3.9"},{"os":"macos-latest","python":"3.9"},{"os":"ubuntu-latest","python":"3.12"},{"os":"windows-latest","python":"3.12"},{"os":"macos-latest","python":"3.12"}]' || '[{"os":"ubuntu-22.04","python":"3.7"},{"os":"windows-2022","python":"3.7"},{"os":"ubuntu-24.04","python":"3.9"},{"os":"windows-latest","python":"3.9"},{"os":"ubuntu-latest","python":"3.12"},{"os":"windows-latest","python":"3.12"}]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -53,6 +48,7 @@ jobs:
   # on GitHub runners (it core-dumps).
   freecad-real:
     name: Real FreeCAD ${{ matrix.freecad_version }} on ${{ matrix.os }}
+    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:macos') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -175,6 +171,7 @@ jobs:
           retention-days: 7
 
   lint-and-build:
+    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:macos') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
