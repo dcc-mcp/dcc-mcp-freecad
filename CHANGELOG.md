@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0](https://github.com/dcc-mcp/dcc-mcp-freecad/compare/v0.13.1...v0.14.0) (2026-12-24)
+
+
+### Features
+
+* **drawing:** add copy-based TechDraw layout, inspection and SVG read-back ([#90](https://github.com/dcc-mcp/dcc-mcp-freecad/issues/90)) ([4f0ac3d](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/4f0ac3d5bc71d25ad38c0a369aae5ef3892df6fe))
+
 ## [0.13.1](https://github.com/dcc-mcp/dcc-mcp-freecad/compare/v0.13.0...v0.13.1) (2026-12-18)
 
 
