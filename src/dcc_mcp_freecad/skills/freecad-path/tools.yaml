@@ -55,3 +55,128 @@ tools:
       - arguments: {document_path: "projects/panel.FCStd", job_name: "Job"}
       - arguments: {document_path: "projects/panel.FCStd"}
     next-tools: {on-success: [list_path_jobs], on-failure: [get_status]}
+
+  - name: create_path_job
+    description: >-
+      Create a Path/CAM job from existing document objects and optionally add a
+      contour Profile milling operation with bounded safe parameters. Source
+      geometry is never modified. Saves, reopens, and reads back the job, linked
+      models, source geometry bounds/volume, and toolpath before publishing.
+    source_file: scripts/create_path_job.py
+    input_schema:
+      type: object
+      required: [document_path, model_names]
+      properties:
+        document_path: {type: string, minLength: 1}
+        model_names:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items: {type: string, minLength: 1, maxLength: 64, pattern: '^[A-Za-z_][A-Za-z0-9_]{0,63}$'}
+          description: Existing solid/shape object names in the document to machine.
+        job_name:
+          type: string
+          minLength: 1
+          maxLength: 48
+          pattern: '^[A-Za-z_][A-Za-z0-9_]{0,47}$'
+          description: Internal object name for the new Path job. Defaults to the first free Job<n>. An existing name is refused.
+        label:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[^\x00-\x1f]{1,64}$'
+          description: Optional user-facing label for the Path job. Spaces and Unicode are accepted; control characters are not.
+        post_processor:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9_]{1,64}$'
+          description: Optional built-in FreeCAD post-processor name (for example grbl or linuxcnc). Validated against available host post-processors.
+        create_profile:
+          type: boolean
+          default: true
+          description: Add a contour Profile milling operation targeting the first model (or face_names) and compute its toolpath.
+        profile_name:
+          type: string
+          minLength: 1
+          maxLength: 48
+          pattern: '^[A-Za-z_][A-Za-z0-9_]{0,47}$'
+          description: Optional internal object name for the Profile operation. Defaults to the first free Profile<n>.
+        face_names:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items: {type: string, minLength: 1, maxLength: 32, pattern: '^Face[1-9][0-9]*$'}
+          description: Optional face sub-elements on the first model to profile. Omit to profile the outer contour of the whole model.
+        side:
+          type: string
+          enum: [Outside, Inside]
+          description: Optional cut side for the Profile operation.
+        direction:
+          type: string
+          enum: [CW, CCW]
+          description: Optional spindle travel direction for the Profile operation.
+        start_depth: {type: number, description: Optional Profile start depth in millimetres.}
+        final_depth: {type: number, description: Optional Profile final depth in millimetres (must be <= start_depth).}
+        step_down: {type: number, exclusiveMinimum: 0, description: Optional Profile step-down increment in millimetres.}
+        clearance_height: {type: number, description: Optional Profile clearance height in millimetres (must be >= safe_height).}
+        safe_height: {type: number, description: Optional Profile safe height in millimetres.}
+        timeout_secs: {type: number, minimum: 1, maximum: 1800, default: 120}
+      additionalProperties: false
+    output_schema: {type: object}
+    execution: async
+    job_strategy: monolithic
+    affinity: any
+    enforce_thread_affinity: true
+    timeout_hint_secs: 300
+    annotations: {read_only_hint: false, destructive_hint: false, idempotent_hint: false, open_world_hint: false, deferred_hint: true}
+    call_examples:
+      - arguments: {document_path: "projects/panel.FCStd", model_names: [Plate], post_processor: grbl}
+      - arguments: {document_path: "projects/panel.FCStd", model_names: [Plate], job_name: PanelJob, side: Outside, step_down: 5.0}
+    next-tools: {on-success: [get_path_stats, postprocess_path_job], on-failure: [inspect_document, get_status]}
+
+  - name: postprocess_path_job
+    description: >-
+      Export G-code for an existing Path/CAM job using a built-in FreeCAD
+      post-processor. Leaves the source document byte-for-byte unchanged,
+      requires overwrite=true to replace an existing file, and returns an
+      explicit empty result (exported=false) when the job has no toolpath
+      commands instead of writing a placeholder file.
+    source_file: scripts/postprocess_path_job.py
+    input_schema:
+      type: object
+      required: [document_path, job_name, output_path]
+      properties:
+        document_path: {type: string, minLength: 1}
+        job_name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[^\x00-\x1f]{1,64}$'
+          description: Internal name or label of the Path job to post-process. Spaces and non-ASCII labels are accepted; control characters are not.
+        output_path:
+          type: string
+          minLength: 1
+          description: Destination G-code file ending in .nc, .gcode, .ngc or .tap under the allowed roots.
+        post_processor:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9_]{1,64}$'
+          description: Optional built-in FreeCAD post-processor name. Defaults to the job's PostProcessor property; refused if neither is set or if unavailable.
+        overwrite: {type: boolean, default: false}
+        timeout_secs: {type: number, minimum: 1, maximum: 1800, default: 120}
+      additionalProperties: false
+    output_schema: {type: object}
+    execution: async
+    job_strategy: monolithic
+    affinity: any
+    enforce_thread_affinity: true
+    timeout_hint_secs: 300
+    annotations: {read_only_hint: false, destructive_hint: true, idempotent_hint: false, open_world_hint: false, deferred_hint: true}
+    call_examples:
+      - arguments: {document_path: "projects/panel.FCStd", job_name: Job, output_path: "build/panel.nc"}
+      - arguments: {document_path: "projects/panel.FCStd", job_name: Job, output_path: "build/panel.gcode", post_processor: grbl, overwrite: true}
+    next-tools: {on-success: [get_path_stats, list_path_jobs], on-failure: [get_path_stats, get_status]}
