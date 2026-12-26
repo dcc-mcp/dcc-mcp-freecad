@@ -4,6 +4,7 @@ import base64
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -1523,6 +1524,8 @@ class FreecadBridge:
         Staged through ``_mutate_document`` so a failed creation or read-back
         mismatch never leaves a partially modified document behind.
         """
+        if isinstance(model_names, (str, bytes)) or not isinstance(model_names, Sequence):
+            raise BridgeError("model_names must be a sequence of object names")
         names = [self._object_name(name) for name in model_names]
         if not names:
             raise BridgeError("model_names must contain at least one object name")
@@ -1539,6 +1542,8 @@ class FreecadBridge:
         if profile_name is not None:
             request["profile_name"] = self._object_name(profile_name)
         if face_names is not None:
+            if isinstance(face_names, (str, bytes)) or not isinstance(face_names, Sequence):
+                raise BridgeError("face_names must be a sequence of face names")
             request["face_names"] = [str(face) for face in face_names]
         if side is not None:
             request["side"] = str(side)
@@ -1552,7 +1557,15 @@ class FreecadBridge:
             ("safe_height", safe_height),
         ):
             if value is not None:
-                request[key] = float(value)
+                if isinstance(value, bool):
+                    raise BridgeError("%s must be a finite number" % key)
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    raise BridgeError("%s must be a finite number" % key) from None
+                if not math.isfinite(number):
+                    raise BridgeError("%s must be a finite number" % key)
+                request[key] = number
         return self._mutate_document("path.create_job", document_path, request, timeout_secs)
 
     def postprocess_path_job(

@@ -319,7 +319,92 @@ def test_build_and_verify_path_job_clears_expressions_and_preserves_model():
     assert result["stats"]["path"]["cutting"] == 1
     assert "source.Plate.volume" in rb.checks
     assert "source.Plate.bound_box" in rb.checks
+    assert "profile.state" in rb.checks
+    assert "profile.path" in rb.checks
     assert "profile.FinalDepth" in rb.checks
+    assert profile.Base == (doc.getObject("PanelJob").Model.Group[0], ["Face6"])
+
+
+def test_build_path_job_leaves_base_empty_without_face_names():
+    plate = _Object("Plate", shape=_Shape(volume=80000.0, faces=6))
+    doc = _Document([plate])
+
+    plan = path_contract.build_path_job(
+        doc,
+        {"model_names": ["Plate"], "job_name": "ContourJob"},
+        job_class=_JobProxy,
+        profile_class=_ProfileProxy,
+    )
+
+    profile = doc.getObject("Profile")
+    assert profile.Base is None
+    rb = _ReadBackRecorder("path.create_job")
+    result = path_contract.verify_created_path_job(doc, plan, rb, job_class=_JobProxy)
+    assert result["stats"]["path"]["cutting"] == 1
+    assert "profile.state" in rb.checks
+    assert "profile.path" in rb.checks
+
+
+def test_verify_path_job_rejects_error_state_and_empty_toolpath():
+    plate = _Object("Plate", shape=_Shape(volume=80000.0, faces=6))
+    doc = _Document([plate])
+    plan = path_contract.build_path_job(
+        doc,
+        {"model_names": ["Plate"], "job_name": "BadStateJob"},
+        job_class=_JobProxy,
+        profile_class=_ProfileProxy,
+    )
+    profile = doc.getObject("Profile")
+    profile.State = ["Invalid"]
+
+    with pytest.raises(write_contract.WriteVerificationError) as excinfo:
+        path_contract.verify_created_path_job(doc, plan, _ReadBackRecorder(), job_class=_JobProxy)
+    assert excinfo.value.check == "profile.state"
+
+    profile.State = ["Up-to-date"]
+    profile.Path = _Path([_Command("(Profile)")])
+    with pytest.raises(write_contract.WriteVerificationError) as excinfo:
+        path_contract.verify_created_path_job(doc, plan, _ReadBackRecorder(), job_class=_JobProxy)
+    assert excinfo.value.check == "profile.path"
+
+
+def test_verify_path_job_accepts_large_unmaterialized_toolpath(monkeypatch):
+    monkeypatch.setattr(path_contract, "MAX_COMMANDS_MATERIALIZE", 2)
+    plate = _Object("Plate", shape=_Shape(volume=80000.0, faces=6))
+    doc = _Document([plate])
+    plan = path_contract.build_path_job(
+        doc,
+        {"model_names": ["Plate"], "job_name": "LargeJob"},
+        job_class=_JobProxy,
+        profile_class=_ProfileProxy,
+    )
+    rb = _ReadBackRecorder("path.create_job")
+    path_contract.verify_created_path_job(doc, plan, rb, job_class=_JobProxy)
+    assert "profile.path" in rb.checks
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"profile_name": "MyProfile"},
+        {"face_names": ["Face1"]},
+        {"side": "Inside"},
+        {"direction": "CCW"},
+        {"start_depth": 10.0},
+        {"final_depth": 0.0},
+        {"step_down": 2.0},
+        {"clearance_height": 20.0},
+        {"safe_height": 15.0},
+    ],
+)
+def test_build_path_job_rejects_profile_params_when_create_profile_false(extra):
+    plate = _Object("Plate", shape=_Shape(volume=80000.0, faces=6))
+    doc = _Document([plate])
+    params = {"model_names": ["Plate"], "create_profile": False}
+    params.update(extra)
+
+    with pytest.raises(ValueError, match="create_profile=False"):
+        path_contract.build_path_job(doc, params, job_class=_JobProxy, profile_class=_ProfileProxy)
 
 
 def test_verify_path_job_detects_mutated_source_geometry():
@@ -388,6 +473,8 @@ def test_postprocess_exports_and_reads_back_file(tmp_path: Path):
     )
 
     assert result["exported"] is True
+    assert result["document_modified"] is False
+    assert "read_only" not in result
     assert result["post_processor"] == "grbl"
     assert result["bytes"] == len(gcode.encode("utf-8"))
     assert result["line_count"] == 5
@@ -425,6 +512,8 @@ def test_postprocess_empty_job_returns_empty_result_without_writing_file(tmp_pat
     )
 
     assert result["exported"] is False
+    assert result["document_modified"] is False
+    assert "read_only" not in result
     assert result["output_path"] is None
     assert result["bytes"] == 0
     assert result["command_count"] == 0
@@ -592,6 +681,21 @@ def test_bridge_postprocess_detects_document_mutation(tmp_path: Path):
         bridge.postprocess_path_job(str(doc), "Job", str(out))
 
 
+def test_bridge_create_path_job_rejects_bool_numbers_and_bare_strings(tmp_path: Path):
+    bridge = _RecordingWriteBridge(tmp_path)
+    doc = _doc_file(tmp_path)
+
+    with pytest.raises(BridgeError, match="model_names must be a sequence"):
+        bridge.create_path_job(str(doc), model_names="Plate")  # type: ignore[arg-type]
+    with pytest.raises(BridgeError, match="face_names must be a sequence"):
+        bridge.create_path_job(str(doc), model_names=["Plate"], face_names="Face1")  # type: ignore[arg-type]
+    with pytest.raises(BridgeError, match="start_depth must be a finite number"):
+        bridge.create_path_job(str(doc), model_names=["Plate"], start_depth=True)
+    with pytest.raises(BridgeError, match="final_depth must be a finite number"):
+        bridge.create_path_job(str(doc), model_names=["Plate"], final_depth=float("nan"))
+    assert bridge.calls == []
+
+
 def test_bridge_create_path_job_forwards_parameters_and_stages(tmp_path: Path):
     bridge = _RecordingWriteBridge(tmp_path)
     doc = _doc_file(tmp_path)
@@ -662,6 +766,8 @@ def test_real_host_creates_path_job_postprocesses_and_preserves_geometry(tmp_pat
     )
     assert created["job_name"] == "PanelJob"
     assert "source.Plate.volume" in created["verified"]
+    assert "profile.state" in created["verified"]
+    assert "profile.path" in created["verified"]
     assert "profile.FinalDepth" in created["verified"]
     assert created["stats"]["path"]["cutting"] > 0
 
@@ -704,6 +810,8 @@ def test_real_host_postprocess_empty_job_returns_empty_result(tmp_path: Path):
     result = bridge.postprocess_path_job(str(doc), "EmptyJob", str(out))
 
     assert result["exported"] is False
+    assert result["document_modified"] is False
+    assert "read_only" not in result
     assert result["command_count"] == 0
     assert result["output_path"] is None
     assert not out.exists()

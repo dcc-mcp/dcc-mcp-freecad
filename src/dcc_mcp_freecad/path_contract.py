@@ -75,6 +75,12 @@ _NUMERIC_PROFILE_MAP = (
     ("clearance_height", "ClearanceHeight"),
     ("safe_height", "SafeHeight"),
 )
+_PROFILE_ONLY_PARAMS = (
+    "profile_name",
+    "face_names",
+    "side",
+    "direction",
+) + tuple(key for key, _prop in _NUMERIC_PROFILE_MAP)
 
 # A Path command is a G-code word plus its parameters. Only the codes that move
 # the cutter are counted as rapid/cutting motion; comments and modal lines are
@@ -888,7 +894,16 @@ def build_path_job(
         source_before[name] = shape_fingerprint(obj)
 
     create_profile = bool(params.get("create_profile", True))
-    profile_params = validate_profile_params(params) if create_profile else {}
+    if not create_profile:
+        ignored = [key for key in _PROFILE_ONLY_PARAMS if params.get(key) is not None]
+        if ignored:
+            raise ValueError(
+                "Profile parameters cannot be set when create_profile=False: %s"
+                % ", ".join(ignored)
+            )
+        profile_params: Dict[str, Any] = {}
+    else:
+        profile_params = validate_profile_params(params)
 
     requested_post = params.get("post_processor")
     resolved_post: Optional[str] = None
@@ -944,7 +959,11 @@ def build_path_job(
             raise RuntimeError("FreeCAD did not populate job.Tools.Group after creating the job")
         op = doc.addObject("Path::FeaturePython", profile_name)
         resolved_profile_class(op, profile_name)
-        op.Base = (base_clone, list(face_names))
+        # Leave op.Base empty when no faces are specified: on FreeCAD 1.0/1.1,
+        # assigning ``(base_clone, [])`` makes Path.Op.Profile take the
+        # selected-geometry branch instead of generating an exterior contour.
+        if face_names:
+            op.Base = (base_clone, list(face_names))
         op.ToolController = tools_group[0]
         job.Operations.addObject(op)
         if "side" in profile_params:
@@ -1036,6 +1055,35 @@ def verify_created_path_job(
             (item for item in operations if getattr(item, "Name", None) == profile_name), None
         )
         read_back.exists("profile", profile_name, op)
+        op_state = [str(state) for state in (getattr(op, "State", None) or ())]
+        error_states = [
+            state for state in op_state if "invalid" in state.lower() or "error" in state.lower()
+        ]
+        read_back.check(
+            not error_states,
+            "profile.state",
+            "no error states",
+            op_state,
+            "The Profile operation reported an error state after reopening.",
+        )
+        chain = _operation_chain(op, resolved_job_class)
+        path_stats = _command_statistics(_operation_path(op, chain))
+        has_toolpath = (
+            path_stats["total_commands"] > 0
+            if not path_stats.get("detail_available", True)
+            else path_stats["cutting"] > 0
+        )
+        read_back.check(
+            has_toolpath,
+            "profile.path",
+            "non-empty cutting toolpath",
+            {
+                "total_commands": path_stats["total_commands"],
+                "cutting": path_stats["cutting"],
+                "detail_available": path_stats.get("detail_available", True),
+            },
+            "The Profile operation produced no cutting toolpath commands after reopening.",
+        )
         profile_params = plan.get("profile_params") or {}
         if "side" in profile_params:
             read_back.check(
@@ -1109,7 +1157,7 @@ def postprocess_path_job(
             "preview": [],
             "truncated": False,
             "reason": "Job has no toolpath commands to post-process.",
-            "read_only": True,
+            "document_modified": False,
         }
 
     factory = _resolve_post_factory(post_factory)
@@ -1138,7 +1186,7 @@ def postprocess_path_job(
             "preview": [],
             "truncated": False,
             "reason": "Post-processor returned empty G-code output.",
-            "read_only": True,
+            "document_modified": False,
         }
 
     encoded = gcode_text.encode("utf-8")
@@ -1191,5 +1239,5 @@ def postprocess_path_job(
         "sha256": actual_sha,
         "preview": summary["preview"],
         "truncated": summary["truncated"],
-        "read_only": True,
+        "document_modified": False,
     }
