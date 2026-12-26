@@ -87,6 +87,8 @@ MUTATING_TOOLS = (
     "drawing.create_page",
     "drawing.create_copy",
     "drawing.export",
+    "path.create_job",
+    "path.postprocess_job",
 )
 
 # Tools that observe state and change nothing. Kept here so the classification

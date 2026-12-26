@@ -976,6 +976,51 @@ def path_stats(params):
         _close_document(App, doc)
 
 
+def path_create_job(params):
+    """Create a Path job, save, reopen, and verify the persisted document."""
+    import FreeCAD as App
+
+    tool = "path.create_job"
+    version = _host_version()
+    document_path = _required(params, "document_path", tool)
+    read_back = _ReadBack(tool, version, params)
+    path_mod = _path_module()
+
+    doc = _open_document(App, document_path)
+    try:
+        plan = path_mod.build_path_job(doc, params)
+        doc.save()
+    finally:
+        _close_document(App, doc)
+
+    reopened = _open_document(App, document_path)
+    try:
+        result = path_mod.verify_created_path_job(reopened, plan, read_back)
+        result["verified"] = _verified_checks(read_back)
+        return result
+    finally:
+        _close_document(App, reopened)
+
+
+def path_postprocess_job(params):
+    """Post-process an existing Path job to G-code without modifying the document."""
+    import FreeCAD as App
+
+    tool = "path.postprocess_job"
+    version = _host_version()
+    document_path = _required(params, "document_path", tool)
+    _required(params, "job_name", tool)
+    _required(params, "output_path", tool)
+    read_back = _ReadBack(tool, version, params)
+    doc = _open_document(App, document_path)
+    try:
+        result = _path_module().postprocess_path_job(doc, params, read_back)
+        result["verified"] = _verified_checks(read_back)
+        return result
+    finally:
+        _close_document(App, doc)
+
+
 def _presentation_geometry(doc):
     result = []
     for obj in doc.Objects:
@@ -6848,6 +6893,8 @@ _METHODS = {
     "document.validate": document_validate,
     "path.list_jobs": path_list_jobs,
     "path.stats": path_stats,
+    "path.create_job": path_create_job,
+    "path.postprocess_job": path_postprocess_job,
     "document.save_copy": document_save_copy,
     "document.render_view": document_render_view,
     "document.remove_object": document_remove_object,

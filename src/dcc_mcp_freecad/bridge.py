@@ -4,6 +4,7 @@ import base64
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -54,6 +55,7 @@ _RENDER_SUFFIX = ".png"
 _IMPORT_SUFFIXES = {".brep", ".brp", ".iges", ".igs", ".obj", ".step", ".stl", ".stp"}
 _EXPORT_SUFFIXES = _IMPORT_SUFFIXES | {".3mf"}
 _DRAWING_SUFFIXES = {".pdf", ".svg"}
+_GCODE_SUFFIXES = {".nc", ".gcode", ".ngc", ".tap"}
 _DRAWING_VIEWS = frozenset(("isometric", "front", "top", "right"))
 # A page owns a template object and one view per direction, both named
 # after it, so the caller-supplied name has to leave room for suffixes.
@@ -1497,6 +1499,180 @@ class FreecadBridge:
                 "path_stats %s; a read-only inspection must not write the document" % changed
             )
         return result
+
+    def create_path_job(
+        self,
+        document_path: str,
+        model_names: Sequence[str],
+        job_name: Optional[str] = None,
+        label: Optional[str] = None,
+        post_processor: Optional[str] = None,
+        create_profile: bool = True,
+        profile_name: Optional[str] = None,
+        face_names: Optional[Sequence[str]] = None,
+        side: Optional[str] = None,
+        direction: Optional[str] = None,
+        start_depth: Optional[float] = None,
+        final_depth: Optional[float] = None,
+        step_down: Optional[float] = None,
+        clearance_height: Optional[float] = None,
+        safe_height: Optional[float] = None,
+        timeout_secs: float = 120,
+    ) -> dict[str, Any]:
+        """Create a Path/CAM job (and optional contour Profile op) without altering models.
+
+        Staged through ``_mutate_document`` so a failed creation or read-back
+        mismatch never leaves a partially modified document behind.
+        """
+        if isinstance(model_names, (str, bytes)) or not isinstance(model_names, Sequence):
+            raise BridgeError("model_names must be a sequence of object names")
+        names = [self._object_name(name) for name in model_names]
+        if not names:
+            raise BridgeError("model_names must contain at least one object name")
+        request: dict[str, Any] = {
+            "model_names": names,
+            "create_profile": bool(create_profile),
+        }
+        if job_name is not None:
+            request["job_name"] = self._object_name(job_name)
+        if label is not None:
+            request["label"] = str(label)
+        if post_processor is not None:
+            request["post_processor"] = str(post_processor)
+        if profile_name is not None:
+            request["profile_name"] = self._object_name(profile_name)
+        if face_names is not None:
+            if isinstance(face_names, (str, bytes)) or not isinstance(face_names, Sequence):
+                raise BridgeError("face_names must be a sequence of face names")
+            request["face_names"] = [str(face) for face in face_names]
+        if side is not None:
+            request["side"] = str(side)
+        if direction is not None:
+            request["direction"] = str(direction)
+        for key, value in (
+            ("start_depth", start_depth),
+            ("final_depth", final_depth),
+            ("step_down", step_down),
+            ("clearance_height", clearance_height),
+            ("safe_height", safe_height),
+        ):
+            if value is not None:
+                if isinstance(value, bool):
+                    raise BridgeError("%s must be a finite number" % key)
+                try:
+                    number = float(value)
+                except (TypeError, ValueError):
+                    raise BridgeError("%s must be a finite number" % key) from None
+                if not math.isfinite(number):
+                    raise BridgeError("%s must be a finite number" % key)
+                request[key] = number
+        return self._mutate_document("path.create_job", document_path, request, timeout_secs)
+
+    def postprocess_path_job(
+        self,
+        document_path: str,
+        job_name: str,
+        output_path: str,
+        post_processor: Optional[str] = None,
+        overwrite: bool = False,
+        timeout_secs: float = 120,
+    ) -> dict[str, Any]:
+        """Export G-code for an existing Path job via a built-in post-processor.
+
+        The source document is never saved and its SHA-256 is verified before
+        and after the call. Output is staged next to ``output_path`` and read
+        back before atomic publishing; an empty toolpath returns an explicit
+        ``exported: False`` payload without creating ``output_path``.
+        """
+        document = self._document_path(document_path)
+        output = self._output_path(output_path, _GCODE_SUFFIXES)
+        replaced_existing = output.exists()
+        if replaced_existing and not overwrite:
+            raise BridgeError(_OUTPUT_EXISTS_MESSAGE)
+        before = sha256_file(document)
+        descriptor, temp_name = tempfile.mkstemp(
+            prefix=".%s." % output.stem, suffix=output.suffix, dir=str(output.parent)
+        )
+        os.close(descriptor)
+        staged = Path(temp_name)
+        staged.unlink()
+        try:
+            request: dict[str, Any] = {
+                "document_path": str(document),
+                "job_name": str(job_name),
+                "output_path": str(staged),
+            }
+            if post_processor is not None:
+                request["post_processor"] = str(post_processor)
+            try:
+                with self._rejecting_nonzero_exit():
+                    result = self._invoke("path.postprocess_job", request, timeout_secs)
+            except BaseException as exc:
+                raise _unstage_failure(exc, staged, output) from None
+            changed = _assert_source_unchanged(document, before)
+            if changed:
+                raise BridgeError(
+                    "postprocess_path_job %s; post-processing must not write the document" % changed
+                )
+            if not result.get("exported"):
+                result.update(
+                    {
+                        "document_path": str(document),
+                        "output_path": None,
+                        "bytes": 0,
+                        "sha256": None,
+                        "overwritten": False,
+                        "exported": False,
+                    }
+                )
+                return result
+            if not staged.is_file() or staged.stat().st_size <= 0:
+                raise BridgeError("FreeCAD did not create a durable G-code export")
+            staged_bytes = staged.stat().st_size
+            staged_sha = _sha256_file(staged)
+            reported_bytes = result.get("bytes")
+            if reported_bytes is not None and int(reported_bytes) != staged_bytes:
+                raise verification_failure(
+                    "path.postprocess_job",
+                    "artifact.bytes",
+                    reported_bytes,
+                    staged_bytes,
+                    "The staged G-code file size disagreed with what the host reported.",
+                )
+            reported_sha = result.get("sha256")
+            if reported_sha is not None and str(reported_sha).lower() != staged_sha.lower():
+                raise verification_failure(
+                    "path.postprocess_job",
+                    "artifact.sha256",
+                    reported_sha,
+                    staged_sha,
+                    "The staged G-code file hash disagreed with what the host reported.",
+                )
+            if overwrite:
+                os.replace(str(staged), str(output))
+            else:
+                _publish_exclusive(staged, output)
+            result = _replace_staged_path(result, staged, output)
+            result.update(
+                {
+                    "document_path": str(document),
+                    "output_path": str(output),
+                    "bytes": staged_bytes,
+                    "sha256": staged_sha,
+                    "overwritten": replaced_existing,
+                }
+            )
+            return result
+        finally:
+            try:
+                if staged.exists():
+                    staged.unlink()
+            except OSError:
+                pass
+            try:
+                _remove_staged_backups(staged)
+            except OSError:
+                pass
 
     def list_faces(
         self, document_path: str, object_name: str, timeout_secs: float = 120

@@ -22,8 +22,12 @@ with an unbounded toolpath.
 
 from __future__ import annotations
 
+import hashlib
 import json
-from typing import Any, Dict, List, Mapping, Optional
+import math
+import os
+import re
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 AVAILABLE = "available"
 HOST_LIMITED = "host_limited"
@@ -53,6 +57,31 @@ MAX_CHAIN = 16
 # sample), so it always fits even when it is the only emitted entry.
 MAX_PAYLOAD_BYTES = 12 * 1024 * 1024
 
+# Write-side bounds for CAM job creation and G-code post-processing.
+GCODE_SUFFIXES = (".nc", ".gcode", ".ngc", ".tap")
+PROFILE_SIDES = ("Outside", "Inside")
+PROFILE_DIRECTIONS = ("CW", "CCW")
+MAX_MODELS = 100
+MAX_FACES = 100
+MAX_GCODE_PREVIEW_LINES = 20
+MAX_GCODE_PREVIEW_BYTES = 4096
+MAX_GCODE_BYTES = 64 * 1024 * 1024
+_POST_PROCESSOR_NAME = re.compile(r"^[A-Za-z0-9_]{1,64}$")
+_FACE_NAME = re.compile(r"^Face([1-9][0-9]*)$")
+_NUMERIC_PROFILE_MAP = (
+    ("start_depth", "StartDepth"),
+    ("final_depth", "FinalDepth"),
+    ("step_down", "StepDown"),
+    ("clearance_height", "ClearanceHeight"),
+    ("safe_height", "SafeHeight"),
+)
+_PROFILE_ONLY_PARAMS = (
+    "profile_name",
+    "face_names",
+    "side",
+    "direction",
+) + tuple(key for key, _prop in _NUMERIC_PROFILE_MAP)
+
 # A Path command is a G-code word plus its parameters. Only the codes that move
 # the cutter are counted as rapid/cutting motion; comments and modal lines are
 # still counted in ``total`` but do not skew the motion statistics.
@@ -79,7 +108,13 @@ _OPERATION_PROPERTIES = (
 
 
 class PathCapabilityError(RuntimeError):
-    """A Path inspection could not be answered truthfully on this host."""
+    """A Path operation could not be answered truthfully on this host."""
+
+    code = "host_limited"
+
+    def __init__(self, message: str, code: str = "host_limited") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _number(value: Any) -> Optional[float]:
@@ -540,4 +575,690 @@ def get_path_stats(
         },
         "truncated": listing["truncated"] or totals["truncated"],
         "read_only": True,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Write-side helpers: CAM job creation and built-in G-code post-processing
+# ---------------------------------------------------------------------------
+
+
+def shape_fingerprint(obj: Any) -> Dict[str, Any]:
+    """Capture a shape's volume and bounding box to prove geometry is intact."""
+    shape = getattr(obj, "Shape", None)
+    if shape is None:
+        return {"volume": None, "bound_box": None}
+    volume = _number(getattr(shape, "Volume", None))
+    box = getattr(shape, "BoundBox", None)
+    bounds: Optional[List[float]] = None
+    if box is not None:
+        coords = [
+            _number(getattr(box, "XMin", None)),
+            _number(getattr(box, "YMin", None)),
+            _number(getattr(box, "ZMin", None)),
+            _number(getattr(box, "XMax", None)),
+            _number(getattr(box, "YMax", None)),
+            _number(getattr(box, "ZMax", None)),
+        ]
+        if all(item is not None for item in coords):
+            bounds = [float(item) for item in coords if item is not None]
+    return {"volume": volume, "bound_box": bounds}
+
+
+def job_model_names(job: Any) -> List[str]:
+    """Return source object names linked by a job's ``Model`` resource clones."""
+    group = getattr(job, "Model", None)
+    members = getattr(group, "Group", None) or ()
+    names: List[str] = []
+    for item in members:
+        linked = getattr(item, "Objects", None)
+        if linked:
+            for source in linked:
+                name = _text(getattr(source, "Name", source))
+                if name:
+                    names.append(name)
+        else:
+            name = _text(getattr(item, "Name", item))
+            if name:
+                names.append(name)
+    return names
+
+
+def _finite_number(value: Any, name: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError("%s must be a finite number" % name)
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("%s must be a finite number" % name) from None
+    if not math.isfinite(number):
+        raise ValueError("%s must be a finite number" % name)
+    return number
+
+
+def validate_profile_params(params: Mapping[str, Any]) -> Dict[str, Any]:
+    """Validate optional bounded Profile milling parameters."""
+    cleaned: Dict[str, Any] = {}
+    side = params.get("side")
+    if side is not None:
+        if side not in PROFILE_SIDES:
+            raise ValueError("side must be one of %s" % ", ".join(PROFILE_SIDES))
+        cleaned["side"] = str(side)
+    direction = params.get("direction")
+    if direction is not None:
+        if direction not in PROFILE_DIRECTIONS:
+            raise ValueError("direction must be one of %s" % ", ".join(PROFILE_DIRECTIONS))
+        cleaned["direction"] = str(direction)
+    for key, _prop in _NUMERIC_PROFILE_MAP:
+        value = params.get(key)
+        if value is not None:
+            cleaned[key] = _finite_number(value, key)
+    if "step_down" in cleaned and cleaned["step_down"] <= 0:
+        raise ValueError("step_down must be positive")
+    if (
+        "start_depth" in cleaned
+        and "final_depth" in cleaned
+        and cleaned["final_depth"] > cleaned["start_depth"]
+    ):
+        raise ValueError("final_depth must be less than or equal to start_depth")
+    if (
+        "clearance_height" in cleaned
+        and "safe_height" in cleaned
+        and cleaned["clearance_height"] < cleaned["safe_height"]
+    ):
+        raise ValueError("clearance_height must be greater than or equal to safe_height")
+    face_names = params.get("face_names")
+    if face_names is not None:
+        if not isinstance(face_names, (list, tuple)) or not face_names:
+            raise ValueError("face_names must be a non-empty list of face names")
+        if len(face_names) > MAX_FACES:
+            raise ValueError("face_names exceeds the limit of %d faces" % MAX_FACES)
+        validated_faces: List[str] = []
+        seen = set()
+        for item in face_names:
+            text = str(item)
+            if _FACE_NAME.match(text) is None:
+                raise ValueError("Invalid face name: %r (expected e.g. 'Face1')" % (item,))
+            if text in seen:
+                raise ValueError("Duplicate face name: %s" % text)
+            seen.add(text)
+            validated_faces.append(text)
+        cleaned["face_names"] = validated_faces
+    return cleaned
+
+
+def _available_post_processors(available_posts: Optional[Sequence[str]] = None) -> List[str]:
+    if available_posts is not None:
+        return sorted(str(name) for name in available_posts)
+    try:
+        import Path.Preferences as PathPref
+
+        names = PathPref.allAvailablePostProcessors()
+    except Exception as error:
+        raise PathCapabilityError(
+            "FreeCAD Path post-processor discovery is not available on this host: %s" % error
+        ) from None
+    return sorted(str(name) for name in (names or ()))
+
+
+def resolve_post_processor_name(
+    job: Any, requested: Optional[str], available: Sequence[str]
+) -> str:
+    """Resolve and validate a built-in post-processor name."""
+    candidate = requested if requested is not None else getattr(job, "PostProcessor", None)
+    name = str(candidate).strip() if candidate is not None else ""
+    if not name:
+        raise ValueError(
+            "No post_processor specified and the job has no PostProcessor set; "
+            "pass one of the built-in post-processors (%d available)" % len(available)
+        )
+    if _POST_PROCESSOR_NAME.match(name) is None:
+        raise ValueError("Invalid post_processor name: %r" % (name,))
+    if name not in available:
+        sample = ", ".join(list(available)[:12])
+        raise ValueError(
+            "Post-processor %r is not available on this host (available sample: %s)"
+            % (name, sample or "none")
+        )
+    return name
+
+
+def _resolve_post_factory(post_factory: Any) -> Any:
+    if post_factory is not None:
+        return post_factory
+    try:
+        from Path.Post.Processor import PostProcessorFactory
+    except Exception as error:
+        raise PathCapabilityError(
+            "FreeCAD Path.Post.Processor is not available on this host: %s" % error
+        ) from None
+    return PostProcessorFactory
+
+
+def _extract_gcode_output(raw: Any) -> str:
+    """Normalise the return value of FreeCAD's ``PostProcessor.export()``."""
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    parts: List[str] = []
+    if isinstance(raw, (list, tuple)):
+        for entry in raw:
+            if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+                chunk = entry[1]
+            else:
+                chunk = entry
+            if chunk:
+                chunk_text = str(chunk)
+                if chunk_text.strip():
+                    parts.append(chunk_text)
+    if len(parts) > 1:
+        raise ValueError(
+            "Post-processor returned %d G-code sections (SplitOutput is not supported "
+            "by single-file postprocess_path_job); disable SplitOutput on the job" % len(parts)
+        )
+    return parts[0] if parts else ""
+
+
+def summarize_gcode_text(text: str) -> Dict[str, Any]:
+    """Return byte count, line count, and a bounded preview of G-code text."""
+    encoded = text.encode("utf-8")
+    lines = text.splitlines()
+    preview: List[str] = []
+    preview_bytes = 0
+    truncated = False
+    for line in lines:
+        if len(preview) >= MAX_GCODE_PREVIEW_LINES:
+            truncated = True
+            break
+        line_bytes = len((line + "\n").encode("utf-8"))
+        if preview and preview_bytes + line_bytes > MAX_GCODE_PREVIEW_BYTES:
+            truncated = True
+            break
+        if len(line.encode("utf-8")) > MAX_GCODE_PREVIEW_BYTES:
+            suffix = "..."[:MAX_GCODE_PREVIEW_BYTES]
+            limit = MAX_GCODE_PREVIEW_BYTES - len(suffix)
+            head = line.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
+            preview.append(head + suffix)
+            truncated = True
+            break
+        preview.append(line)
+        preview_bytes += line_bytes
+    return {
+        "bytes": len(encoded),
+        "line_count": len(lines),
+        "preview": preview,
+        "truncated": truncated,
+    }
+
+
+def _set_op_property(op: Any, prop: str, value: Any) -> None:
+    """Clear any ExpressionEngine binding before writing an explicit override."""
+    if hasattr(op, "setExpression"):
+        try:
+            op.setExpression(prop, None)
+        except Exception:
+            pass
+    setattr(op, prop, value)
+
+
+def _next_free_name(doc: Any, prefix: str) -> str:
+    existing = {str(getattr(obj, "Name", "")) for obj in doc.Objects}
+    if prefix not in existing:
+        return prefix
+    index = 1
+    while True:
+        candidate = "%s%03d" % (prefix, index)
+        if candidate not in existing:
+            return candidate
+        index += 1
+
+
+def _job_command_count(job: Any, job_class: Any) -> Tuple[int, int]:
+    """Return ``(operation_count, total_commands)`` for a Path job."""
+    operations = getattr(getattr(job, "Operations", None), "Group", None) or ()
+    total = 0
+    for operation in operations:
+        chain = _operation_chain(operation, job_class)
+        path = _operation_path(operation, chain)
+        if path is None:
+            continue
+        size_value = getattr(path, "Size", None)
+        if size_value is None:
+            size_value = getattr(path, "Count", None)
+        size = _number(size_value)
+        if size is not None:
+            total += int(size)
+        else:
+            commands = getattr(path, "Commands", None)
+            if commands is not None:
+                total += len(commands)
+    return len(operations), total
+
+
+def _resolve_single_job(doc: Any, job_name: str, job_class: Any) -> Any:
+    target = str(job_name)
+    matches = [
+        obj for obj in doc.Objects if _is_job(obj, job_class) and _job_matches_name(obj, target)
+    ]
+    if not matches:
+        raise ValueError("Path job not found: %s" % target)
+    if len(matches) > 1:
+        names = ", ".join(str(getattr(obj, "Name", "?")) for obj in matches)
+        raise ValueError(
+            "Multiple Path jobs match %r (%s); pass the unique internal name" % (target, names)
+        )
+    return matches[0]
+
+
+def _resolve_job_and_profile_classes(
+    job_class: Any = None, profile_class: Any = None
+) -> Tuple[Any, Any]:
+    resolved_job = _resolve_job_class(job_class)
+    if profile_class is not None:
+        return resolved_job, profile_class
+    try:
+        import Path.Op.Profile as ProfileOp
+    except Exception as error:
+        raise PathCapabilityError(
+            "FreeCAD Path.Op.Profile is not available on this host: %s" % error
+        ) from None
+    resolved_profile = getattr(ProfileOp, "ObjectProfile", None)
+    if resolved_profile is None:
+        raise PathCapabilityError("ProfileOp.ObjectProfile is not available on this host")
+    return resolved_job, resolved_profile
+
+
+def build_path_job(
+    doc: Any,
+    params: Mapping[str, Any],
+    job_class: Any = None,
+    profile_class: Any = None,
+    available_posts: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Create a Path job (and optional Profile op) in ``doc`` without mutating models.
+
+    Returns the creation plan (requested names, profile settings, and pre-write
+    source geometry fingerprints) so the caller can save, reopen, and verify
+    everything against the persisted document.
+    """
+    model_names = params.get("model_names")
+    if not isinstance(model_names, (list, tuple)) or not model_names:
+        raise ValueError("model_names must be a non-empty list of object names")
+    if len(model_names) > MAX_MODELS:
+        raise ValueError("model_names exceeds the limit of %d objects" % MAX_MODELS)
+    requested_models = [str(name) for name in model_names]
+    if len(set(requested_models)) != len(requested_models):
+        raise ValueError("model_names must not contain duplicates")
+
+    models: List[Any] = []
+    source_before: Dict[str, Dict[str, Any]] = {}
+    for name in requested_models:
+        obj = doc.getObject(name)
+        if obj is None:
+            raise ValueError("Model object not found in document: %s" % name)
+        shape = getattr(obj, "Shape", None)
+        if shape is None or (hasattr(shape, "isNull") and shape.isNull()):
+            raise ValueError("Model object has no valid shape: %s" % name)
+        models.append(obj)
+        source_before[name] = shape_fingerprint(obj)
+
+    create_profile = bool(params.get("create_profile", True))
+    if not create_profile:
+        ignored = [key for key in _PROFILE_ONLY_PARAMS if params.get(key) is not None]
+        if ignored:
+            raise ValueError(
+                "Profile parameters cannot be set when create_profile=False: %s"
+                % ", ".join(ignored)
+            )
+        profile_params: Dict[str, Any] = {}
+    else:
+        profile_params = validate_profile_params(params)
+
+    requested_post = params.get("post_processor")
+    resolved_post: Optional[str] = None
+    if requested_post is not None:
+        available = _available_post_processors(available_posts)
+        resolved_post = resolve_post_processor_name(None, str(requested_post), available)
+
+    job_class, resolved_profile_class = _resolve_job_and_profile_classes(job_class, profile_class)
+
+    requested_job_name = params.get("job_name")
+    if requested_job_name is not None:
+        job_name = str(requested_job_name)
+        if doc.getObject(job_name) is not None:
+            raise ValueError("Object already exists in document: %s" % job_name)
+    else:
+        job_name = _next_free_name(doc, "Job")
+
+    label = params.get("label")
+    job = doc.addObject("Path::FeaturePython", job_name)
+    job_class(job, models)
+    if label is not None:
+        job.Label = str(label)
+    if resolved_post is not None:
+        job.PostProcessor = resolved_post
+    doc.recompute()
+
+    profile_name: Optional[str] = None
+    if create_profile:
+        requested_profile_name = params.get("profile_name")
+        if requested_profile_name is not None:
+            profile_name = str(requested_profile_name)
+            if doc.getObject(profile_name) is not None:
+                raise ValueError("Object already exists in document: %s" % profile_name)
+        else:
+            profile_name = _next_free_name(doc, "Profile")
+        model_group = getattr(getattr(job, "Model", None), "Group", None) or ()
+        if not model_group:
+            raise RuntimeError("FreeCAD did not populate job.Model.Group after creating the job")
+        base_clone = model_group[0]
+        face_names = profile_params.get("face_names") or []
+        if face_names:
+            clone_shape = getattr(base_clone, "Shape", None)
+            face_count = len(getattr(clone_shape, "Faces", None) or ())
+            for face in face_names:
+                match = _FACE_NAME.match(face)
+                if match is None or int(match.group(1)) > face_count:
+                    raise ValueError(
+                        "Face %s does not exist on %s (object has %d face(s))"
+                        % (face, requested_models[0], face_count)
+                    )
+        tools_group = getattr(getattr(job, "Tools", None), "Group", None) or ()
+        if not tools_group:
+            raise RuntimeError("FreeCAD did not populate job.Tools.Group after creating the job")
+        op = doc.addObject("Path::FeaturePython", profile_name)
+        resolved_profile_class(op, profile_name, parentJob=job)
+        # Leave op.Base empty when no faces are specified: on FreeCAD 1.0/1.1,
+        # assigning ``(base_clone, [])`` makes Path.Op.Profile take the
+        # selected-geometry branch instead of generating an exterior contour.
+        if face_names:
+            op.Base = (base_clone, list(face_names))
+        op.ToolController = tools_group[0]
+        if op not in (getattr(getattr(job, "Operations", None), "Group", None) or ()):
+            job.Operations.addObject(op)
+        if "side" in profile_params:
+            op.Side = profile_params["side"]
+        if "direction" in profile_params:
+            op.Direction = profile_params["direction"]
+        for key, prop in _NUMERIC_PROFILE_MAP:
+            if key in profile_params:
+                _set_op_property(op, prop, profile_params[key])
+        doc.recompute()
+
+    return {
+        "job_name": job_name,
+        "label": str(label) if label is not None else str(getattr(job, "Label", job_name)),
+        "label_requested": label is not None,
+        "model_names": requested_models,
+        "post_processor": resolved_post,
+        "create_profile": create_profile,
+        "profile_name": profile_name,
+        "profile_params": profile_params,
+        "source_before": source_before,
+    }
+
+
+def verify_created_path_job(
+    doc: Any, plan: Mapping[str, Any], read_back: Any, job_class: Any = None
+) -> Dict[str, Any]:
+    """Read back a saved & reopened Path job and assert every contract invariant."""
+    resolved_job_class = _resolve_job_class(job_class)
+    job_name = str(plan["job_name"])
+    job = doc.getObject(job_name)
+    read_back.exists("job", job_name, job)
+    read_back.check(
+        _is_job(job, resolved_job_class),
+        "job.proxy",
+        "PathJob.ObjectJob",
+        _class_name(getattr(job, "Proxy", None)),
+        "The saved object is not recognised as a PathJob.ObjectJob after reopening.",
+    )
+    if plan.get("label_requested"):
+        read_back.check(
+            str(getattr(job, "Label", "")) == str(plan["label"]),
+            "job.label",
+            plan["label"],
+            getattr(job, "Label", None),
+        )
+    if plan.get("post_processor") is not None:
+        read_back.check(
+            str(getattr(job, "PostProcessor", "")) == str(plan["post_processor"]),
+            "job.post_processor",
+            plan["post_processor"],
+            getattr(job, "PostProcessor", None),
+        )
+
+    expected_models = list(plan["model_names"])
+    actual_models = job_model_names(job)
+    read_back.check(
+        actual_models == expected_models,
+        "job.models",
+        expected_models,
+        actual_models,
+        "The reopened job's linked model objects did not match the requested models.",
+    )
+
+    # Confirm source model geometry was untouched.
+    for model_name, before in plan["source_before"].items():
+        source_obj = doc.getObject(model_name)
+        read_back.exists("source.%s" % model_name, model_name, source_obj)
+        after = shape_fingerprint(source_obj)
+        if before.get("volume") is not None:
+            read_back.numbers(
+                "source.%s.volume" % model_name,
+                before["volume"],
+                after.get("volume"),
+                "Creating a Path job must not alter source model geometry.",
+            )
+        if before.get("bound_box") is not None:
+            read_back.sequences(
+                "source.%s.bound_box" % model_name,
+                before["bound_box"],
+                after.get("bound_box"),
+                "Creating a Path job must not alter source model bounds.",
+            )
+
+    profile_name = plan.get("profile_name")
+    if plan.get("create_profile") and profile_name:
+        operations = getattr(getattr(job, "Operations", None), "Group", None) or ()
+        op = next(
+            (item for item in operations if getattr(item, "Name", None) == profile_name), None
+        )
+        read_back.exists("profile", profile_name, op)
+        op_state = [str(state) for state in (getattr(op, "State", None) or ())]
+        error_states = [
+            state for state in op_state if "invalid" in state.lower() or "error" in state.lower()
+        ]
+        read_back.check(
+            not error_states,
+            "profile.state",
+            "no error states",
+            op_state,
+            "The Profile operation reported an error state after reopening.",
+        )
+        chain = _operation_chain(op, resolved_job_class)
+        path_stats = _command_statistics(_operation_path(op, chain))
+        has_toolpath = (
+            path_stats["total_commands"] > 0
+            if not path_stats.get("detail_available", True)
+            else path_stats["cutting"] > 0
+        )
+        read_back.check(
+            has_toolpath,
+            "profile.path",
+            "non-empty cutting toolpath",
+            {
+                "total_commands": path_stats["total_commands"],
+                "cutting": path_stats["cutting"],
+                "detail_available": path_stats.get("detail_available", True),
+            },
+            "The Profile operation produced no cutting toolpath commands after reopening.",
+        )
+        profile_params = plan.get("profile_params") or {}
+        if "side" in profile_params:
+            read_back.check(
+                str(getattr(op, "Side", "")) == profile_params["side"],
+                "profile.Side",
+                profile_params["side"],
+                getattr(op, "Side", None),
+            )
+        if "direction" in profile_params:
+            read_back.check(
+                str(getattr(op, "Direction", "")) == profile_params["direction"],
+                "profile.Direction",
+                profile_params["direction"],
+                getattr(op, "Direction", None),
+            )
+        for key, prop in _NUMERIC_PROFILE_MAP:
+            if key in profile_params:
+                read_back.numbers(
+                    "profile.%s" % prop,
+                    profile_params[key],
+                    _number(getattr(op, prop, None)),
+                    "Profile property %s did not survive save/reopen." % prop,
+                )
+
+    stats = get_path_stats(doc, job_name=job_name, job_class=resolved_job_class)
+    listing = list_path_jobs(doc, job_class=resolved_job_class, job_name=job_name)
+    return {
+        "job_name": job_name,
+        "profile_name": profile_name,
+        "model_names": expected_models,
+        "post_processor": _text(getattr(job, "PostProcessor", None)),
+        "job": listing["jobs"][0] if listing["jobs"] else None,
+        "stats": stats,
+    }
+
+
+def postprocess_path_job(
+    doc: Any,
+    params: Mapping[str, Any],
+    read_back: Any,
+    job_class: Any = None,
+    post_factory: Any = None,
+    available_posts: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Post-process an existing Path job to G-code at ``params['output_path']``.
+
+    A job with zero toolpath commands returns an explicit empty result
+    (``exported=False``) without writing any file. Non-empty output is written
+    as UTF-8, read back from disk, and checked for byte size and SHA-256.
+    """
+    resolved_job_class = _resolve_job_class(job_class)
+    job_name = str(params["job_name"])
+    output_path = str(params["output_path"])
+    job = _resolve_single_job(doc, job_name, resolved_job_class)
+    available = _available_post_processors(available_posts)
+    post_name = resolve_post_processor_name(job, params.get("post_processor"), available)
+
+    operation_count, command_count = _job_command_count(job, resolved_job_class)
+    if operation_count == 0 or command_count == 0:
+        return {
+            "exported": False,
+            "job_name": _text(getattr(job, "Name", job_name)),
+            "job_label": _text(getattr(job, "Label", job_name)),
+            "post_processor": post_name,
+            "operation_count": operation_count,
+            "command_count": command_count,
+            "output_path": None,
+            "bytes": 0,
+            "line_count": 0,
+            "sha256": None,
+            "preview": [],
+            "truncated": False,
+            "reason": "Job has no toolpath commands to post-process.",
+            "document_modified": False,
+        }
+
+    factory = _resolve_post_factory(post_factory)
+    post = factory.get_post_processor(job, post_name)
+    # FreeCAD 26.3 returns a CAMError instance instead of raising it when a
+    # post-processor script cannot be located.
+    if isinstance(post, BaseException):
+        raise ValueError("Failed to load post-processor %r: %s" % (post_name, post))
+    if post is None:
+        raise ValueError("Post-processor factory returned nothing for %r" % (post_name,))
+
+    raw_output = post.export()
+    gcode_text = _extract_gcode_output(raw_output)
+    if not gcode_text.strip():
+        return {
+            "exported": False,
+            "job_name": _text(getattr(job, "Name", job_name)),
+            "job_label": _text(getattr(job, "Label", job_name)),
+            "post_processor": post_name,
+            "operation_count": operation_count,
+            "command_count": command_count,
+            "output_path": None,
+            "bytes": 0,
+            "line_count": 0,
+            "sha256": None,
+            "preview": [],
+            "truncated": False,
+            "reason": "Post-processor returned empty G-code output.",
+            "document_modified": False,
+        }
+
+    encoded = gcode_text.encode("utf-8")
+    if len(encoded) > MAX_GCODE_BYTES:
+        raise ValueError(
+            "Generated G-code exceeds the %d byte limit (%d bytes)"
+            % (MAX_GCODE_BYTES, len(encoded))
+        )
+    expected_sha = hashlib.sha256(encoded).hexdigest()
+    # Exclusively create the staged output without following symlinks so a race
+    # between the bridge's mkstemp/unlink and this write cannot escape the root.
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    descriptor = os.open(output_path, flags, 0o666)
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(encoded)
+
+    exists = os.path.isfile(output_path)
+    read_back.check(
+        exists,
+        "artifact.exists",
+        True,
+        exists,
+        "The G-code file was not present on disk after writing.",
+    )
+    with open(output_path, "rb") as stream:
+        disk_bytes = stream.read()
+    read_back.check(
+        len(disk_bytes) == len(encoded) and len(disk_bytes) > 0,
+        "artifact.bytes",
+        len(encoded),
+        len(disk_bytes),
+        "The G-code file read back from disk differed in size from the written output.",
+    )
+    actual_sha = hashlib.sha256(disk_bytes).hexdigest()
+    read_back.check(
+        actual_sha == expected_sha,
+        "artifact.sha256",
+        expected_sha,
+        actual_sha,
+        "The G-code file read back from disk differed in content hash.",
+    )
+    disk_text = disk_bytes.decode("utf-8")
+    summary = summarize_gcode_text(disk_text)
+    return {
+        "exported": True,
+        "job_name": _text(getattr(job, "Name", job_name)),
+        "job_label": _text(getattr(job, "Label", job_name)),
+        "post_processor": post_name,
+        "operation_count": operation_count,
+        "command_count": command_count,
+        "output_path": output_path,
+        "bytes": summary["bytes"],
+        "line_count": summary["line_count"],
+        "sha256": actual_sha,
+        "preview": summary["preview"],
+        "truncated": summary["truncated"],
+        "document_modified": False,
     }
