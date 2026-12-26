@@ -749,8 +749,15 @@ def _extract_gcode_output(raw: Any) -> str:
             else:
                 chunk = entry
             if chunk:
-                parts.append(str(chunk))
-    return "\n".join(parts)
+                chunk_text = str(chunk)
+                if chunk_text.strip():
+                    parts.append(chunk_text)
+    if len(parts) > 1:
+        raise ValueError(
+            "Post-processor returned %d G-code sections (SplitOutput is not supported "
+            "by single-file postprocess_path_job); disable SplitOutput on the job" % len(parts)
+        )
+    return parts[0] if parts else ""
 
 
 def summarize_gcode_text(text: str) -> Dict[str, Any]:
@@ -769,7 +776,10 @@ def summarize_gcode_text(text: str) -> Dict[str, Any]:
             truncated = True
             break
         if len(line.encode("utf-8")) > MAX_GCODE_PREVIEW_BYTES:
-            preview.append(line[:MAX_GCODE_PREVIEW_BYTES] + "...")
+            suffix = "..."[:MAX_GCODE_PREVIEW_BYTES]
+            limit = MAX_GCODE_PREVIEW_BYTES - len(suffix)
+            head = line.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
+            preview.append(head + suffix)
             truncated = True
             break
         preview.append(line)
@@ -958,14 +968,15 @@ def build_path_job(
         if not tools_group:
             raise RuntimeError("FreeCAD did not populate job.Tools.Group after creating the job")
         op = doc.addObject("Path::FeaturePython", profile_name)
-        resolved_profile_class(op, profile_name)
+        resolved_profile_class(op, profile_name, parentJob=job)
         # Leave op.Base empty when no faces are specified: on FreeCAD 1.0/1.1,
         # assigning ``(base_clone, [])`` makes Path.Op.Profile take the
         # selected-geometry branch instead of generating an exterior contour.
         if face_names:
             op.Base = (base_clone, list(face_names))
         op.ToolController = tools_group[0]
-        job.Operations.addObject(op)
+        if op not in (getattr(getattr(job, "Operations", None), "Group", None) or ()):
+            job.Operations.addObject(op)
         if "side" in profile_params:
             op.Side = profile_params["side"]
         if "direction" in profile_params:
@@ -1196,7 +1207,17 @@ def postprocess_path_job(
             % (MAX_GCODE_BYTES, len(encoded))
         )
     expected_sha = hashlib.sha256(encoded).hexdigest()
-    with open(output_path, "wb") as stream:
+    # Exclusively create the staged output without following symlinks so a race
+    # between the bridge's mkstemp/unlink and this write cannot escape the root.
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    descriptor = os.open(output_path, flags, 0o666)
+    with os.fdopen(descriptor, "wb") as stream:
         stream.write(encoded)
 
     exists = os.path.isfile(output_path)

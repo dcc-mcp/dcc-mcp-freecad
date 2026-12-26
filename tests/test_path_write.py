@@ -101,8 +101,9 @@ class _JobProxy:
 
 
 class _ProfileProxy:
-    def __init__(self, obj, name):
+    def __init__(self, obj, name, parentJob=None):
         obj.Proxy = self
+        self.parent_job = parentJob
         obj.Label = name
         obj.Side = "Outside"
         obj.Direction = "CW"
@@ -118,6 +119,8 @@ class _ProfileProxy:
                 _Command("G1", {"X": 80.0, "Y": 0.0, "Z": 15.0}),
             ]
         )
+        if parentJob is not None:
+            parentJob.Operations.addObject(obj)
 
 
 class _Document:
@@ -259,6 +262,18 @@ def test_summarize_gcode_text_bounds_lines_and_bytes(monkeypatch):
     assert summary["truncated"] is True
 
 
+def test_summarize_gcode_text_truncates_multibyte_single_line_by_utf8_bytes(monkeypatch):
+    monkeypatch.setattr(path_contract, "MAX_GCODE_PREVIEW_BYTES", 16)
+    line = "(" + "铣" * 20 + ")"
+
+    summary = path_contract.summarize_gcode_text(line)
+
+    assert summary["truncated"] is True
+    assert len(summary["preview"]) == 1
+    assert summary["preview"][0].endswith("...")
+    assert len(summary["preview"][0].encode("utf-8")) <= 16
+
+
 def test_resolve_post_processor_name_rules():
     job = _Object("Job")
     job.PostProcessor = "grbl"
@@ -323,6 +338,31 @@ def test_build_and_verify_path_job_clears_expressions_and_preserves_model():
     assert "profile.path" in rb.checks
     assert "profile.FinalDepth" in rb.checks
     assert profile.Base == (doc.getObject("PanelJob").Model.Group[0], ["Face6"])
+
+
+def test_build_path_job_passes_parent_job_in_multi_job_document():
+    plate = _Object("Plate", shape=_Shape(volume=80000.0, faces=6))
+    doc = _Document([plate])
+
+    first = path_contract.build_path_job(
+        doc,
+        {"model_names": ["Plate"], "job_name": "FirstJob"},
+        job_class=_JobProxy,
+        profile_class=_ProfileProxy,
+    )
+    second = path_contract.build_path_job(
+        doc,
+        {"model_names": ["Plate"], "job_name": "SecondJob"},
+        job_class=_JobProxy,
+        profile_class=_ProfileProxy,
+    )
+
+    job1 = doc.getObject(first["job_name"])
+    job2 = doc.getObject(second["job_name"])
+    assert len(job1.Operations.Group) == 1
+    assert len(job2.Operations.Group) == 1
+    assert job2.Operations.Group[0].Proxy.parent_job is job2
+    assert job1.Operations.Group[0] is not job2.Operations.Group[0]
 
 
 def test_build_path_job_leaves_base_empty_without_face_names():
@@ -482,6 +522,57 @@ def test_postprocess_exports_and_reads_back_file(tmp_path: Path):
     assert out.read_text(encoding="utf-8") == gcode
     assert factory.calls == [("Job", "grbl")]
     assert "artifact.sha256" in rb.checks
+
+
+def test_postprocess_rejects_split_output_multiple_sections(tmp_path: Path):
+    plate = _Object("Plate", shape=_Shape())
+    doc = _Document([plate])
+    path_contract.build_path_job(
+        doc,
+        {"model_names": ["Plate"], "job_name": "Job", "post_processor": "grbl"},
+        job_class=_JobProxy,
+        profile_class=_ProfileProxy,
+        available_posts=("grbl",),
+    )
+    out = tmp_path / "split.nc"
+    factory = _FakePostFactory(_FakePost([("op1", "G1 X1\nM2\n"), ("op2", "G1 X2\nM2\n")]))
+
+    with pytest.raises(ValueError, match="SplitOutput"):
+        path_contract.postprocess_path_job(
+            doc,
+            {"job_name": "Job", "output_path": str(out)},
+            _ReadBackRecorder("path.postprocess_job"),
+            job_class=_JobProxy,
+            post_factory=factory,
+            available_posts=("grbl",),
+        )
+    assert not out.exists()
+
+
+def test_postprocess_refuses_existing_staged_target(tmp_path: Path):
+    plate = _Object("Plate", shape=_Shape())
+    doc = _Document([plate])
+    path_contract.build_path_job(
+        doc,
+        {"model_names": ["Plate"], "job_name": "Job", "post_processor": "grbl"},
+        job_class=_JobProxy,
+        profile_class=_ProfileProxy,
+        available_posts=("grbl",),
+    )
+    out = tmp_path / "preexisting.nc"
+    out.write_text("do not overwrite", encoding="utf-8")
+    factory = _FakePostFactory(_FakePost([("allitems", "G21\nG1 X1\nM2\n")]))
+
+    with pytest.raises(FileExistsError):
+        path_contract.postprocess_path_job(
+            doc,
+            {"job_name": "Job", "output_path": str(out)},
+            _ReadBackRecorder("path.postprocess_job"),
+            job_class=_JobProxy,
+            post_factory=factory,
+            available_posts=("grbl",),
+        )
+    assert out.read_text(encoding="utf-8") == "do not overwrite"
 
 
 def test_postprocess_empty_job_returns_empty_result_without_writing_file(tmp_path: Path):
@@ -694,6 +785,23 @@ def test_bridge_create_path_job_rejects_bool_numbers_and_bare_strings(tmp_path: 
     with pytest.raises(BridgeError, match="final_depth must be a finite number"):
         bridge.create_path_job(str(doc), model_names=["Plate"], final_depth=float("nan"))
     assert bridge.calls == []
+
+
+def test_bridge_postprocess_ignores_backup_cleanup_oserror(tmp_path: Path, monkeypatch):
+    import dcc_mcp_freecad.bridge as bridge_mod
+
+    def fail_cleanup(_staged):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(bridge_mod, "_remove_staged_backups", fail_cleanup)
+    bridge = _RecordingWriteBridge(tmp_path)
+    doc = _doc_file(tmp_path)
+    out = tmp_path / "cleanup.nc"
+
+    result = bridge.postprocess_path_job(str(doc), "Job", str(out))
+
+    assert result["exported"] is True
+    assert out.is_file()
 
 
 def test_bridge_create_path_job_forwards_parameters_and_stages(tmp_path: Path):

@@ -1664,9 +1664,15 @@ class FreecadBridge:
             )
             return result
         finally:
-            if staged.exists():
-                staged.unlink()
-            _remove_staged_backups(staged)
+            try:
+                if staged.exists():
+                    staged.unlink()
+            except OSError:
+                pass
+            try:
+                _remove_staged_backups(staged)
+            except OSError:
+                pass
 
     def list_faces(
         self, document_path: str, object_name: str, timeout_secs: float = 120
