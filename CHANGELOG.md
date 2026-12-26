@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.15.0](https://github.com/dcc-mcp/dcc-mcp-freecad/compare/v0.14.0...v0.15.0) (2026-12-26)
+
+
+### Features
+
+* **path:** add create_path_job and postprocess_path_job tools ([c29761a](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/c29761a24c1ce2e3513fa496644a2fd04e3ac12f))
+* **path:** add create_path_job and postprocess_path_job tools ([16ebd5d](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/16ebd5d06a371eed4cf3e376dc65645cfeb22460))
+
+
+### Bug Fixes
+
+* **path:** bind parentJob, reject SplitOutput, and write G-code exclusively ([371e178](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/371e1787a0d736b1c1fad877396a7164971ed097))
+* **path:** leave op.Base empty for exterior contours and verify profile output ([804f63f](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/804f63f4c870f779975d8b975f7511aa84c34eb2))
+
+
+### Documentation
+
+* refresh the generated DCC Buddy host matrix pointer ([da772d5](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/da772d5dc0324a904fd46c74e3fd22b42d750a1b))
+* refresh the generated DCC Buddy host matrix pointer ([5530f6d](https://github.com/dcc-mcp/dcc-mcp-freecad/commit/5530f6d06b4a1e27ea8d05652cfa5994229b11e6))
+
 ## [0.14.0](https://github.com/dcc-mcp/dcc-mcp-freecad/compare/v0.13.1...v0.14.0) (2026-12-24)
 
 
