@@ -41,6 +41,22 @@ from __future__ import annotations
 
 import math
 
+try:
+    from dcc_mcp_core.runtime.postcondition import (
+        POSTCONDITION_SCHEMA_VERSION,
+        POSTCONDITION_UNVERIFIED,
+        UNVERIFIED_FAIL,
+        UNVERIFIED_WARN,
+    )
+except ImportError:
+    # FreeCAD's embedded Python executes this module standalone via
+    # importlib.util.spec_from_file_location without dcc-mcp-core installed.
+    # Keep exact canonical constants as a safe fallback.
+    POSTCONDITION_SCHEMA_VERSION = "dcc-mcp.postcondition.v1"
+    POSTCONDITION_UNVERIFIED = "postcondition_unverified"
+    UNVERIFIED_FAIL = "fail"
+    UNVERIFIED_WARN = "warn"
+
 SCHEMA_VERSION = 1
 
 # Floating point read-back tolerance. FreeCAD stores lengths in millimetres as
@@ -276,6 +292,45 @@ class WriteVerificationError(RuntimeError):
     @property
     def host_version(self):
         return self.payload.get("host_version")
+
+    def to_postcondition(self, adapter_version=None):
+        """Return ``dcc-mcp.postcondition.v1`` evidence for this mismatch.
+
+        Always sets ``verified`` to ``False`` and explicitly annotates missing
+        host/adapter versions as ``"unavailable"``.
+        """
+        check_name = self.check or "native_document_readback"
+        host_version = self.host_version
+        host_label = (
+            host_version.strip()
+            if isinstance(host_version, str) and host_version.strip()
+            else "unavailable"
+        )
+        adapter_label = (
+            adapter_version.strip()
+            if isinstance(adapter_version, str) and adapter_version.strip()
+            else "unavailable"
+        )
+        return {
+            "schema_version": POSTCONDITION_SCHEMA_VERSION,
+            "verified": False,
+            "method": check_name,
+            "policy": UNVERIFIED_FAIL,
+            "checks": [
+                {
+                    "method": check_name,
+                    "verified": False,
+                    "expected": self.expected,
+                    "actual": self.actual,
+                    "error": str(self),
+                }
+            ],
+            "expected": self.expected,
+            "actual": self.actual,
+            "host_version": host_label,
+            "adapter_version": adapter_label,
+            "tool": self.tool,
+        }
 
     @classmethod
     def from_payload(cls, payload):

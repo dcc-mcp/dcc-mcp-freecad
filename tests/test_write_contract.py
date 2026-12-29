@@ -94,6 +94,87 @@ def test_non_finite_values_survive_serialisation():
     assert json.loads(json.dumps(payload))["actual"] == "nan"
 
 
+def test_postcondition_evidence_matches_core_contract_on_mismatch():
+    from dcc_mcp_core.runtime.postcondition import POSTCONDITION_SCHEMA_VERSION, UNVERIFIED_FAIL
+
+    from dcc_mcp_freecad.__version__ import __version__
+    from dcc_mcp_freecad.bridge import WriteVerificationError as BridgeWriteVerificationError
+
+    assert write_contract.POSTCONDITION_SCHEMA_VERSION == POSTCONDITION_SCHEMA_VERSION
+
+    contract_error = write_contract.WriteVerificationError(
+        tool="model.update_primitive",
+        check="dimension.Length",
+        expected=84.0,
+        actual=80.0,
+        host_version=HOST_VERSION,
+    )
+    evidence = contract_error.to_postcondition(adapter_version=__version__)
+    assert evidence["schema_version"] == POSTCONDITION_SCHEMA_VERSION
+    assert evidence["verified"] is False
+    assert evidence["policy"] == UNVERIFIED_FAIL
+    assert evidence["method"] == "dimension.Length"
+    assert evidence["host_version"] == HOST_VERSION
+    assert evidence["adapter_version"] == __version__
+    assert evidence["checks"][0]["verified"] is False
+    assert evidence["checks"][0]["expected"] == 84.0
+    assert evidence["checks"][0]["actual"] == 80.0
+
+    # Even when serialized expected/actual happen to look equal, a raised
+    # verification mismatch must never report verified: True.
+    bridge_error = BridgeWriteVerificationError(
+        {
+            "tool": "model.update_primitive",
+            "check": "object.shape.valid",
+            "expected": True,
+            "actual": True,
+            "host_version": None,
+        },
+        "shape validation failed",
+    )
+    bridge_evidence = bridge_error.to_postcondition()
+    assert bridge_evidence["schema_version"] == POSTCONDITION_SCHEMA_VERSION
+    assert bridge_evidence["verified"] is False
+    assert bridge_evidence["policy"] == UNVERIFIED_FAIL
+    assert bridge_evidence["host_version"] == "unavailable"
+    assert bridge_evidence["adapter_version"] == __version__
+
+
+def test_write_contract_loads_standalone_without_dcc_mcp_core(monkeypatch):
+    import importlib.util
+
+    contract_path = Path(write_contract.__file__)
+
+    class _BlockCoreImport:
+        def find_spec(self, fullname, path, target=None):
+            if fullname == "dcc_mcp_core" or fullname.startswith("dcc_mcp_core."):
+                raise ImportError("dcc_mcp_core blocked for standalone driver test")
+            return None
+
+    blocker = _BlockCoreImport()
+    monkeypatch.setattr(sys, "meta_path", [blocker] + list(sys.meta_path))
+    for name in list(sys.modules):
+        if name == "dcc_mcp_core" or name.startswith("dcc_mcp_core."):
+            monkeypatch.delitem(sys.modules, name, raising=False)
+
+    spec = importlib.util.spec_from_file_location("standalone_write_contract_test", contract_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    assert module.POSTCONDITION_SCHEMA_VERSION == "dcc-mcp.postcondition.v1"
+    assert module.MUTATING_TOOLS == MUTATING_TOOLS
+    assert module.READ_ONLY_TOOLS == READ_ONLY_TOOLS
+    assert module.SERVICE_READ_ONLY_TOOLS == SERVICE_READ_ONLY_TOOLS
+    error = module.WriteVerificationError(
+        tool="model.add_primitive", check="object.exists", expected=True, actual=False
+    )
+    evidence = error.to_postcondition()
+    assert evidence["schema_version"] == "dcc-mcp.postcondition.v1"
+    assert evidence["verified"] is False
+    assert evidence["host_version"] == "unavailable"
+    assert evidence["adapter_version"] == "unavailable"
+
+
 def test_every_driver_method_is_classified_as_mutating_or_read_only():
     methods = set(freecad_driver._METHODS)
 
