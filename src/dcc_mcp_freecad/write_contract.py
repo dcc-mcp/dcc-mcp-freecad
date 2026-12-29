@@ -40,6 +40,113 @@ Two properties matter more than the exact checks:
 from __future__ import annotations
 
 import math
+import re
+from collections.abc import Mapping
+
+try:
+    from dcc_mcp_core.runtime.postcondition import (
+        POSTCONDITION_SCHEMA_VERSION,
+        POSTCONDITION_UNVERIFIED,
+        UNVERIFIED_FAIL,
+        UNVERIFIED_WARN,
+    )
+except ImportError:
+    # FreeCAD's embedded Python executes this module standalone via
+    # importlib.util.spec_from_file_location without dcc-mcp-core installed.
+    # Keep exact canonical constants as a safe fallback.
+    POSTCONDITION_SCHEMA_VERSION = "dcc-mcp.postcondition.v1"
+    POSTCONDITION_UNVERIFIED = "postcondition_unverified"
+    UNVERIFIED_FAIL = "fail"
+    UNVERIFIED_WARN = "warn"
+
+try:
+    from dcc_mcp_core.runtime.postcondition import _json_safe as _core_evidence_value
+except ImportError:
+    _core_evidence_value = None
+
+_MAX_EVIDENCE_DEPTH = 4
+_MAX_EVIDENCE_ITEMS = 16
+_MAX_EVIDENCE_STRING_CHARS = 256
+_MAX_EVIDENCE_INTEGER_BITS = 512
+_TRUNCATED = "<truncated>"
+_REDACTED = "<redacted>"
+_SENSITIVE_KEY = re.compile(
+    r"(?:api[_-]?key|authorization|credential|password|secret|token)",
+    re.IGNORECASE,
+)
+
+
+def _bounded_repr(value):
+    try:
+        text = repr(value)
+    except Exception:
+        text = "<unrepresentable %s>" % type(value).__name__
+    return (
+        text
+        if len(text) <= _MAX_EVIDENCE_STRING_CHARS
+        else text[:_MAX_EVIDENCE_STRING_CHARS] + "..."
+    )
+
+
+def _bounded_key(key):
+    try:
+        text = key if isinstance(key, str) else str(key)
+    except Exception:
+        text = "<unrepresentable %s>" % type(key).__name__
+    return (
+        text
+        if len(text) <= _MAX_EVIDENCE_STRING_CHARS
+        else text[:_MAX_EVIDENCE_STRING_CHARS] + "..."
+    )
+
+
+def _fallback_evidence_value(value, depth=0):
+    """Bound and redact one read-back value, matching core's contract rules."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return (
+            value if abs(value).bit_length() <= _MAX_EVIDENCE_INTEGER_BITS else _bounded_repr(value)
+        )
+    if isinstance(value, float):
+        return value if math.isfinite(value) else _bounded_repr(value)
+    if isinstance(value, str):
+        return (
+            value
+            if len(value) <= _MAX_EVIDENCE_STRING_CHARS
+            else value[:_MAX_EVIDENCE_STRING_CHARS] + "..."
+        )
+    if depth >= _MAX_EVIDENCE_DEPTH:
+        return _bounded_repr(value)
+    if isinstance(value, Mapping):
+        out = {}
+        for index, (key, item) in enumerate(value.items()):
+            if index >= _MAX_EVIDENCE_ITEMS:
+                out["_truncated"] = True
+                break
+            key_text = _bounded_key(key)
+            out[key_text] = (
+                _REDACTED
+                if _SENSITIVE_KEY.search(key_text)
+                else _fallback_evidence_value(item, depth + 1)
+            )
+        return out
+    if isinstance(value, (list, tuple, set, frozenset)):
+        out_list = []
+        for index, item in enumerate(value):
+            if index >= _MAX_EVIDENCE_ITEMS:
+                out_list.append(_TRUNCATED)
+                break
+            out_list.append(_fallback_evidence_value(item, depth + 1))
+        return out_list
+    return _bounded_repr(value)
+
+
+def _evidence_value(value):
+    if _core_evidence_value is not None:
+        return _core_evidence_value(value)
+    return _fallback_evidence_value(value)
+
 
 SCHEMA_VERSION = 1
 
@@ -276,6 +383,47 @@ class WriteVerificationError(RuntimeError):
     @property
     def host_version(self):
         return self.payload.get("host_version")
+
+    def to_postcondition(self, adapter_version=None):
+        """Return ``dcc-mcp.postcondition.v1`` evidence for this mismatch.
+
+        Always sets ``verified`` to ``False`` and explicitly annotates missing
+        host/adapter versions as ``"unavailable"``.
+        """
+        check_name = self.check or "native_document_readback"
+        host_version = self.host_version
+        host_label = (
+            host_version.strip()
+            if isinstance(host_version, str) and host_version.strip()
+            else "unavailable"
+        )
+        adapter_label = (
+            adapter_version.strip()
+            if isinstance(adapter_version, str) and adapter_version.strip()
+            else "unavailable"
+        )
+        expected = _evidence_value(self.expected)
+        actual = _evidence_value(self.actual)
+        return {
+            "schema_version": POSTCONDITION_SCHEMA_VERSION,
+            "verified": False,
+            "method": check_name,
+            "policy": UNVERIFIED_FAIL,
+            "checks": [
+                {
+                    "method": check_name,
+                    "verified": False,
+                    "expected": expected,
+                    "actual": actual,
+                    "error": str(self),
+                }
+            ],
+            "expected": expected,
+            "actual": actual,
+            "host_version": host_label,
+            "adapter_version": adapter_label,
+            "tool": self.tool,
+        }
 
     @classmethod
     def from_payload(cls, payload):

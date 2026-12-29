@@ -240,6 +240,43 @@ class WriteVerificationError(BridgeError):
     def host_version(self) -> Any:
         return self.payload.get("host_version")
 
+    def to_postcondition(self) -> dict[str, Any]:
+        """Return ``dcc-mcp.postcondition.v1`` evidence via core's contract.
+
+        Always forces ``verified: False`` because this exception is only raised
+        after a post-write read-back disagreed with the request.
+        """
+        from dcc_mcp_core.runtime.postcondition import (
+            UNVERIFIED_FAIL,
+            PostconditionCheck,
+            verify_postcondition,
+        )
+
+        from .__version__ import __version__
+
+        check_name = str(self.check or "native_document_readback")
+        evidence = verify_postcondition(
+            PostconditionCheck(
+                method=check_name,
+                read=lambda: self.actual,
+                expected=self.expected,
+                equals=lambda _actual, _expected: False,
+                description=str(self),
+            ),
+            on_unverified=UNVERIFIED_FAIL,
+            method=check_name,
+        )
+        host_version = self.host_version
+        evidence["host_version"] = (
+            host_version.strip()
+            if isinstance(host_version, str) and host_version.strip()
+            else "unavailable"
+        )
+        evidence["adapter_version"] = __version__
+        if self.tool:
+            evidence["tool"] = self.tool
+        return evidence
+
 
 class SketchStateError(BridgeError):
     """A sketch is in a state that must stop the caller.
