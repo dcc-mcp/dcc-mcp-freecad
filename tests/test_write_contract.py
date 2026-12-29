@@ -175,6 +175,69 @@ def test_write_contract_loads_standalone_without_dcc_mcp_core(monkeypatch):
     assert evidence["adapter_version"] == "unavailable"
 
 
+def test_postcondition_bounds_and_redacts_values_in_both_modes(monkeypatch):
+    import importlib.util
+
+    from dcc_mcp_core.runtime.postcondition import POSTCONDITION_SCHEMA_VERSION
+
+    from dcc_mcp_freecad.__version__ import __version__
+
+    raw_expected = {"items": list(range(25)), "api_token": "super-secret"}
+    raw_actual = {"items": list(range(3)), "password": "pw", "ok": True}
+
+    contract_error = write_contract.WriteVerificationError(
+        tool="model.update_primitive",
+        check="document.metadata",
+        expected=raw_expected,
+        actual=raw_actual,
+        host_version=HOST_VERSION,
+    )
+    # Raw payload remains backward-compatible and unchanged.
+    assert contract_error.payload["expected"] == raw_expected
+    assert contract_error.payload["actual"] == raw_actual
+
+    evidence = contract_error.to_postcondition(adapter_version=__version__)
+    for container in (evidence, evidence["checks"][0]):
+        assert container["expected"]["api_token"] == "<redacted>"
+        assert container["actual"]["password"] == "<redacted>"
+        assert container["actual"]["ok"] is True
+        assert len(container["expected"]["items"]) == 17
+        assert container["expected"]["items"][-1] == "<truncated>"
+
+    # Standalone fallback without dcc_mcp_core produces the same bounds/redaction.
+    class _BlockCoreImport:
+        def find_spec(self, fullname, path, target=None):
+            if fullname == "dcc_mcp_core" or fullname.startswith("dcc_mcp_core."):
+                raise ImportError("dcc_mcp_core blocked for standalone redaction test")
+            return None
+
+    monkeypatch.setattr(sys, "meta_path", [_BlockCoreImport()] + list(sys.meta_path))
+    for name in list(sys.modules):
+        if name == "dcc_mcp_core" or name.startswith("dcc_mcp_core."):
+            monkeypatch.delitem(sys.modules, name, raising=False)
+
+    spec = importlib.util.spec_from_file_location(
+        "standalone_write_contract_redact_test", Path(write_contract.__file__)
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    standalone_error = module.WriteVerificationError(
+        tool="model.update_primitive",
+        check="document.metadata",
+        expected=raw_expected,
+        actual=raw_actual,
+        host_version=HOST_VERSION,
+    )
+    standalone_evidence = standalone_error.to_postcondition(adapter_version=__version__)
+    assert standalone_evidence["schema_version"] == POSTCONDITION_SCHEMA_VERSION
+    assert standalone_evidence["expected"] == evidence["expected"]
+    assert standalone_evidence["actual"] == evidence["actual"]
+    assert standalone_evidence["checks"][0]["expected"] == evidence["checks"][0]["expected"]
+    assert standalone_evidence["checks"][0]["actual"] == evidence["checks"][0]["actual"]
+    assert standalone_error.payload["expected"] == raw_expected
+
+
 def test_every_driver_method_is_classified_as_mutating_or_read_only():
     methods = set(freecad_driver._METHODS)
 

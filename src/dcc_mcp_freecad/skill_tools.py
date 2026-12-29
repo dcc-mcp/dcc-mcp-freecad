@@ -7,11 +7,18 @@ from dcc_mcp_core.runtime.postcondition import (
     PostconditionCheck,
     verify_postcondition,
 )
-from dcc_mcp_core.skill import skill_entry, skill_error, skill_success
+from dcc_mcp_core.skill import skill_entry, skill_error, skill_exception, skill_success
 
 from .__version__ import __version__
-from .bridge import BridgeTimeoutError, get_bridge
+from .bridge import (
+    BridgeTimeoutError,
+    get_bridge,
+)
+from .bridge import (
+    WriteVerificationError as BridgeWriteVerificationError,
+)
 from .snapshots import SnapshotError
+from .write_contract import WriteVerificationError as ContractWriteVerificationError
 
 
 def _version_or_unavailable(value: Any) -> str:
@@ -71,10 +78,24 @@ def bridge_success(
     return skill_success(message, **result)
 
 
+def _write_verification_error_result(
+    error: BridgeWriteVerificationError | ContractWriteVerificationError,
+) -> dict[str, Any]:
+    result = skill_exception(error)
+    if isinstance(error, ContractWriteVerificationError):
+        result["postcondition"] = error.to_postcondition(adapter_version=__version__)
+    else:
+        result["postcondition"] = error.to_postcondition()
+    return result
+
+
 def bridge_main(method: str, message: str) -> Callable[..., dict[str, Any]]:
     @skill_entry
     def main(**kwargs: Any) -> dict[str, Any]:
-        result = getattr(get_bridge(), method)(**kwargs)
+        try:
+            result = getattr(get_bridge(), method)(**kwargs)
+        except (BridgeWriteVerificationError, ContractWriteVerificationError) as error:
+            return _write_verification_error_result(error)
         # Core's verified keyword is boolean postcondition metadata, not the
         # native driver's list of completed checks. Keep that list in context.
         return bridge_success(message, "native_document_readback", result)
@@ -95,6 +116,8 @@ def snapshot_main(method: str, message: str) -> Callable[..., dict[str, Any]]:
     def main(**kwargs: Any) -> dict[str, Any]:
         try:
             result = getattr(get_bridge(), method)(**kwargs)
+        except (BridgeWriteVerificationError, ContractWriteVerificationError) as error:
+            return _write_verification_error_result(error)
         except SnapshotError as error:
             return skill_error(
                 str(error),
